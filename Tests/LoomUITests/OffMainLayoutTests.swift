@@ -92,6 +92,105 @@ final class OffMainLayoutTests: XCTestCase {
         XCTAssertGreaterThan(view.textSystem.evictions, 50, "the text cache evicted while scrolling")
     }
 
+    func makeRows(_ row: String, state: String = "") throws -> LoomView {
+        let document = try LoomCompiler.compile("""
+        state count = 400
+        \(state)
+        ScrollView { List(spacing: 0) { for i in range(count) { \(row) } } }
+        """)
+        let view = LoomView(document: document, frame: NSRect(x: 0, y: 0, width: 320, height: 400))
+        view.textSystem.sharedBoxes = nil
+        view.lazyMargin = 0
+        view.updateNow()
+        settle(view)
+        return view
+    }
+
+    func visibleTexts(_ view: LoomView) -> [String] {
+        let scroll = view.firstScroll()!
+        let visible = CGRect(origin: scroll.scrollOffset, size: scroll.frame.size)
+        var out: [String] = []
+        for row in lazyRows(view).children where row.children.contains(where: { $0.frame.intersects(visible) }) {
+            row.forEachDescendant { e in
+                guard e.kind == .text, let box = e.textLayout as? TextBox else { return }
+                XCTAssertEqual(box.key.text, e.style.text)
+                XCTAssertEqual(box.key.font, e.effectiveFont)
+                out.append(box.key.text)
+            }
+        }
+        return out
+    }
+
+    func testWarmingSkipsTextsOfABranchTheRowDoesNotShow() throws {
+        let view = try makeRows("""
+        HStack {
+            if i % 2 == 0 { Text("Even \\(i)").font(size: 16).lineLimit(1) } else { Text("Odd \\(i)").font(size: 12).lineLimit(1) }
+        }.frame(height: 40)
+        """)
+        let rowsAhead = 4 * 10
+        XCTAssertGreaterThan(view.textSystem.warmed, 0)
+        XCTAssertLessThanOrEqual(view.textSystem.warmed, rowsAhead / 2, "only rows showing the even branch are warmed with its text")
+    }
+
+    func testATextRepeatedInAnotherBranchStaysWarm() throws {
+        let view = try makeRows("""
+        HStack {
+            if i % 2 == 0 {
+                if i % 3 == 0 { Text("Row \\(i)").lineLimit(1) } else { Text("Same").lineLimit(1) }
+            } else {
+                Text("Row \\(i)").color(.secondary).lineLimit(1)
+            }
+        }.frame(height: 40)
+        """)
+        let scroll = try XCTUnwrap(view.firstScroll())
+        let layouts = view.textSystem.mainLayouts
+        for _ in 0..<5 {
+            view.scroll(scroll, by: 200)
+            settle(view)
+        }
+        XCTAssertEqual(view.textSystem.mainLayouts - layouts, 0, "a text repeated in another branch is shaped by the background warm in every row")
+    }
+
+    func testRowsStayWarmWhenAStateConditionStartsToHold() throws {
+        let view = try makeRows("""
+        HStack {
+            if i < cutoff { Text("Row \\(i)").lineLimit(1) }
+        }.frame(height: 40)
+        """, state: "state cutoff = 20")
+        let scroll = try XCTUnwrap(view.firstScroll())
+        view.runtime.set("cutoff", .int(400))
+        view.updateNow()
+        settle(view)
+        let layouts = view.textSystem.mainLayouts
+        for _ in 0..<5 {
+            view.scroll(scroll, by: 200)
+            settle(view)
+        }
+        XCTAssertEqual(view.textSystem.mainLayouts - layouts, 0, "rows skipped by an earlier state are shaped by the background warm")
+        XCTAssertTrue(Set(visibleTexts(view)).isSuperset(of: (25..<35).map { "Row \($0)" }))
+    }
+
+    func testAConditionInsideANestedLoopKeepsTheRowsOwnTextsWarm() throws {
+        let view = try makeRows("""
+        HStack {
+            if i >= 0 {
+                Text("Title \\(i)").font(size: 14).lineLimit(1)
+                for tag in ["new", "hot"] {
+                    if tag == "hot" { Text(tag).font(size: 12).lineLimit(1) } else { Text(tag).font(size: 11).lineLimit(1) }
+                }
+            }
+        }.frame(height: 40)
+        """)
+        let scroll = try XCTUnwrap(view.firstScroll())
+        let layouts = view.textSystem.mainLayouts
+        for _ in 0..<20 {
+            view.scroll(scroll, by: 200)
+            settle(view)
+        }
+        XCTAssertEqual(view.textSystem.mainLayouts - layouts, 0, "titles next to a nested loop are shaped by the background warm")
+        XCTAssertTrue(Set(visibleTexts(view)).isSuperset(of: ["new", "hot"] + (100..<110).map { "Title \($0)" }))
+    }
+
     func testScrollingLongSpansShapesNothingOnMainAndMatchesAColdLayout() throws {
         let source = """
         state posts = []

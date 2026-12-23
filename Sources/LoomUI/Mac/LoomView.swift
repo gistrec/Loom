@@ -4658,6 +4658,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         let key: TextKey
         let widths: [CGFloat]
         let spansInk: ColorRef?
+        let conditions: [(expr: Expr, holds: Bool)]
     }
     private struct WarmState {
         var upTo: [ObjectIdentifier: Int] = [:]
@@ -4709,13 +4710,13 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                     let widths = textSystem.learnedWidths(d.node)
                     guard widths.count == 1, d.style.counter.isEmpty, d.style.secretText.isEmpty else { return }
                     let ink: ColorRef = d.effectiveForeground ?? .token("text")
-                    found.append(WarmTemplate(expr: x, key: TextSystem.key(text: "", like: d), widths: widths, spansInk: ink))
+                    found.append(WarmTemplate(expr: x, key: TextSystem.key(text: "", like: d), widths: widths, spansInk: ink, conditions: runtime.branchConditions(of: d, in: row)))
                     return
                 }
                 guard let x = runtime.textExpr(of: d) else { return }
                 let key = TextSystem.key(text: "", like: d)
                 guard canShapeInBackground(key) else { return }
-                found.append(WarmTemplate(expr: x, key: key, widths: textSystem.learnedWidths(d.node), spansInk: nil))
+                found.append(WarmTemplate(expr: x, key: key, widths: textSystem.learnedWidths(d.node), spansInk: nil, conditions: runtime.branchConditions(of: d, in: row)))
             }
             w.inputs[id] = (ObjectIdentifier(row), textSystem.learnedVersion)
             w.templates[id] = found
@@ -4754,6 +4755,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             for (slots, rows) in jobs {
                 for locals in rows {
                     for t in templates {
+                        guard t.conditions.allSatisfy({ VM.eval($0.expr, slots: slots, locals: locals, env: env, program: program).isTruthy == $0.holds }) else { continue }
                         let value = VM.eval(t.expr, slots: slots, locals: locals, env: env, program: program)
                         guard let ink = t.spansInk else {
                             var key = t.key
