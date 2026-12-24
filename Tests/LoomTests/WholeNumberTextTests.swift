@@ -103,13 +103,4 @@ final class WholeNumberTextTests: XCTestCase {
             }
         }
     }
-
-    func testSurvey() {
-        var fallbacks: [String] = []
-        let identifiers = Locale.availableIdentifiers.sorted() + Self.numberingSystems + Self.numeralSystems
-        for identifier in identifiers where WholeNumberStyle(reference(Locale(identifier: identifier), nil)) == nil {
-            fallbacks.append("\(identifier) \(reference(Locale(identifier: identifier), nil).string(from: -1_234_567) ?? "nil")")
-        }
-        print("SURVEY \(identifiers.count) locales, \(fallbacks.count) fall back: \(fallbacks)")
-    }
 }
