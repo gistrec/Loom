@@ -167,7 +167,7 @@ final class CostlyCallTests: XCTestCase {
         state out = ""
         func inside(i) = join(map(range(900), k => names.of(k) + str(k * i)), " ")
         func plain(x, w) = join(map(range(w), k => str(x) + str(k)), " ")
-        func seeded(i) = join(map(range(900), k => uuid(k)), " ") + str(i)
+        func seeded(i) = join(map(range(900), k => str(random(k, 9))), " ") + str(i)
         on host(i) { out = inside(i) }
         on argument(i) { out = plain(names.of(i), 900) }
         on seed(i) { out = seeded(i) }
@@ -277,7 +277,7 @@ final class CostlyCallTests: XCTestCase {
         there.word = "two"
         there.loomLocale = Locale(identifier: "de_DE")
         let samples: [[Value]] = [[], [.int(3)], [.double(1234.5)], [.string("Word")], [.string("%d items"), .int(3)], [.double(1234.5), .string("EUR")], [.int(3), .string("one"), .string("many")], [.list([.string("b"), .string("a")])], [.int(1_700_000_000), .string("short")]]
-        for builtin in Builtin.allCases where !builtin.requiresEnvironment && ![.plural, .random, .uuid].contains(builtin) {
+        for builtin in Builtin.allCases where !builtin.requiresEnvironment && ![.plural, .random].contains(builtin) {
             for arguments in samples {
                 XCTAssertEqual(VM.call(builtin, arguments, here).text, VM.call(builtin, arguments, there).text, "\(builtin) \(arguments)")
             }

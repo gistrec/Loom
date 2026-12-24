@@ -13,7 +13,7 @@ extension Builtin {
         }
     }
 
-    var dependsOnlyOnArguments: Bool { !requiresEnvironment && self != .plural && self != .random && self != .uuid }
+    var dependsOnlyOnArguments: Bool { !requiresEnvironment && self != .plural && self != .random }
 
     var requiresVersion7: Bool { rawValue >= Builtin.unique.rawValue }
     var requiresVersion8: Bool { rawValue >= Builtin.jsonParse.rawValue }

@@ -4212,7 +4212,7 @@ public final class LoomRuntime {
             examinedCalls.insert(i)
             call = LoomCostlyCall(i, exprs)
         }
-        guard let call, let key = known ?? costlyKey(call, locals) else { return costlyCalls.remove(i) }
+        guard let call, let key = known ?? costlyKey(call, locals) else { return }
         if !costlyCalls.contains(i) { costlyCalls.insert(call, at: i) }
         prepared.keep(text, of: key, call, at: i)
     }
