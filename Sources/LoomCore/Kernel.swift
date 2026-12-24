@@ -1225,6 +1225,12 @@ final class Kernel {
             let c = Int(i.c)
             guard c >= 0, c < f.program.count else { return false }
             let callee = f.program[c]
+            if n == 0, callee.isShared, let result = (f.env as? HostEnvironment)?.runtime?.sharedResult(i.c) {
+                st += result.steps + 1 + VM.cost(result.value)
+                if st > VM.stepLimit { return false }
+                v[d] = result.value
+                break
+            }
             let owner = VMStack.current
             var stack = owner.take()
             let base = stack.count
