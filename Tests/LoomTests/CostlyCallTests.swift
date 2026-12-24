@@ -49,6 +49,7 @@ final class CostlyCallTests: XCTestCase {
     }
 
     private func text(_ runtime: LoomRuntime, _ handler: String, _ arguments: [Value] = []) throws -> String {
+        runtime.set("out", .null)
         XCTAssertTrue(runtime.handle(handler, arguments))
         return try XCTUnwrap(runtime.value(of: "out")?.asString)
     }
@@ -162,6 +163,7 @@ final class CostlyCallTests: XCTestCase {
         }
         let words = Words()
         let runtime = LoomRuntime(document: try document("""
+        import names
         state out = ""
         func inside(i) = join(map(range(900), k => names.of(k) + str(k * i)), " ")
         func plain(x, w) = join(map(range(w), k => str(x) + str(k)), " ")
@@ -205,6 +207,7 @@ final class CostlyCallTests: XCTestCase {
         there.loomLocale = Locale(identifier: "de_DE")
         let known = [libraries("a", 3), libraries("b", 5)]
         let document = try document("""
+        import names
         state out = ""
         state scale = 1
         func line(i, w) = join(map(range(w), k => str(k * i)), " ")
