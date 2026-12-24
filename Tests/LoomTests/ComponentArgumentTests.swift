@@ -122,7 +122,8 @@ final class ComponentArgumentTests: XCTestCase {
             guard let document = try? LoomCompiler.compile(source) else { continue }
             XCTAssertFalse(document.nodes.contains { $0.kind == .bind }, argument)
         }
-        for body in ["Box() { slot top(k) { Row(d: load(k)) } }", "VStack { inline for k in [random(n), 1] { Row(d: load(k)) } }", "VStack { let pick = x => random(x)\nRow(d: load(pick(n))) }"] {
+        for body in ["Box() { slot top(k) { Row(d: load(k)) } }", "VStack { inline for k in [random(n), 1] { Row(d: load(k)) } }", "VStack { inline for k in [[\"text\": str(n), \"size\": load(n)]] { Row(d: k.text) } }",
+                     "VStack { let pick = x => random(x)\nRow(d: load(pick(n))) }"] {
             let document = try LoomCompiler.compile(Self.header + row + "component Box() { VStack { slot top(random(n)) } }\n" + body)
             XCTAssertFalse(document.nodes.contains { $0.kind == .bind }, body)
         }

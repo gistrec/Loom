@@ -105,7 +105,13 @@ extension Codegen {
         case let .record(fields):
             for field in fields { guard measure(field.1, scope, &cost) else { return false } }
             return true
-        case let .unary(_, x), let .field(x, _, _): return measure(x, scope, &cost)
+        case let .field(base, _, _):
+            if scope.hasArgumentCosts {
+                let (value, origin) = resolved(e, scope, members: true)
+                if case .field = value {} else { return measure(value, origin, &cost) }
+            }
+            return measure(base, scope, &cost)
+        case let .unary(_, x): return measure(x, scope, &cost)
         case let .binary(_, a, b), let .index(a, b): return measure(a, scope, &cost) && measure(b, scope, &cost)
         case let .ternary(c, a, b): return measure(c, scope, &cost) && measure(a, scope, &cost) && measure(b, scope, &cost)
         case let .lambda(parameters, body, _):
