@@ -269,6 +269,7 @@ public struct Expr: Hashable {
         var compiles = false
         var iterates = false
         var applies = false
+        var joins = false
         for (n, i) in code.enumerated() {
             switch i {
             case let .slot(s):
@@ -287,6 +288,7 @@ public struct Expr: Hashable {
                 calls = true
                 iterates = true
             case .makeRecord, .makeList, .index: compiles = true
+            case .jump, .shortCircuit(.coalesce, _), .push(.null), .call(.mergeRecord, _): joins = true
             default: break
             }
         }
@@ -296,7 +298,7 @@ public struct Expr: Hashable {
         self.calls = calls
         self.iterates = iterates
         self.compiles = calls || (compiles && code.count >= 6)
-        self.refinable = applies && !whole.isEmpty
+        self.refinable = (applies || joins) && !whole.isEmpty
         self.fast = Expr.fastPath(code)
     }
 

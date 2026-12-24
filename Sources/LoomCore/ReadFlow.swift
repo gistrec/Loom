@@ -46,32 +46,36 @@ struct LoomPushUse {
 enum LoomReadFlow {
     static let depthLimit = 8
 
+    private struct Cell: Equatable {
+        var sources: [Int] = []
+        var isNull = false
+
+        func joined(_ other: Cell) -> Cell {
+            guard self != other else { return self }
+            return Cell(sources: sources + other.sources.filter { !sources.contains($0) })
+        }
+    }
+
     static func uses(_ code: [Instr]) -> [LoomPushUse]? {
         let count = code.count
         var uses = [LoomPushUse](repeating: LoomPushUse(), count: count)
-        var pending: [Int: [Int]] = [:]
-        var stack: [Int] = []
+        var pending: [Int: [Cell]] = [:]
+        var stack: [Cell] = []
         var live = true
 
-        func escape(_ tag: Int) {
-            if tag >= 0 { uses[tag].reads = .everything }
+        func escape(_ cell: Cell) {
+            for t in cell.sources { uses[t].reads = .everything }
         }
-        func pop() -> Int { stack.popLast() ?? -1 }
-        func merged(_ a: [Int], _ b: [Int]) -> [Int] {
+        func pop() -> Cell { stack.popLast() ?? Cell() }
+        func merged(_ a: [Cell], _ b: [Cell]) -> [Cell] {
             guard a.count == b.count else {
                 for t in a { escape(t) }
                 for t in b { escape(t) }
-                return [Int](repeating: -1, count: Swift.max(a.count, b.count))
+                return [Cell](repeating: Cell(), count: Swift.max(a.count, b.count))
             }
-            var out = a
-            for k in out.indices where out[k] != b[k] {
-                escape(out[k])
-                escape(b[k])
-                out[k] = -1
-            }
-            return out
+            return zip(a, b).map { $0.joined($1) }
         }
-        func send(_ target: Int32, _ state: [Int]) {
+        func send(_ target: Int32, _ state: [Cell]) {
             let t = Int(target)
             if let existing = pending[t] { pending[t] = merged(existing, state) } else { pending[t] = state }
         }
@@ -85,23 +89,29 @@ enum LoomReadFlow {
             }
             live = true
             switch code[pc] {
-            case .push:
-                stack.append(-1)
+            case let .push(value):
+                stack.append(Cell(isNull: value.isNull))
             case .slot, .local:
-                stack.append(pc)
+                stack.append(Cell(sources: [pc]))
             case let .field(site):
-                let t = pop()
-                if t >= 0 { uses[t].reads.add(field: site.name) }
-                stack.append(-1)
+                for t in pop().sources { uses[t].reads.add(field: site.name) }
+                stack.append(Cell())
             case .localField, .localIndex:
-                stack.append(-1)
-            case .index, .binary:
+                stack.append(Cell())
+            case let .binary(op):
+                let right = pop(), left = pop()
+                if !((op == .eq || op == .ne) && (left.isNull || right.isNull)) {
+                    escape(left)
+                    escape(right)
+                }
+                stack.append(Cell())
+            case .index:
                 escape(pop())
                 escape(pop())
-                stack.append(-1)
+                stack.append(Cell())
             case .unary:
                 escape(pop())
-                stack.append(-1)
+                stack.append(Cell())
             case let .jump(target):
                 guard Int(target) > pc else { return nil }
                 send(target, stack)
@@ -110,34 +120,39 @@ enum LoomReadFlow {
                 guard Int(target) > pc else { return nil }
                 escape(pop())
                 send(target, stack)
-            case let .shortCircuit(_, target):
+            case let .shortCircuit(op, target):
                 guard Int(target) > pc else { return nil }
-                escape(pop())
-                send(target, stack + [-1])
+                let left = pop()
+                if op != .coalesce { escape(left) }
+                send(target, stack + [op == .coalesce ? left : Cell()])
+            case let .call(.mergeRecord, argc):
+                var record = Cell()
+                for _ in 0..<Int(argc) { record = record.joined(pop()) }
+                record.isNull = false
+                stack.append(record)
             case let .call(_, argc), let .host(_, argc):
                 for _ in 0..<Int(argc) { escape(pop()) }
-                stack.append(-1)
+                stack.append(Cell())
             case let .concat(n):
                 for _ in 0..<Int(n) { escape(pop()) }
-                stack.append(-1)
+                stack.append(Cell())
             case let .makeList(n):
                 for _ in 0..<Int(n) { escape(pop()) }
-                stack.append(-1)
+                stack.append(Cell())
             case let .makeRecord(literal):
                 for _ in 0..<literal.keys.count { escape(pop()) }
-                stack.append(-1)
+                stack.append(Cell())
             case let .apply(callee, argc):
                 var position = Int(argc) - 1
                 while position >= 0 {
-                    let t = pop()
-                    if t >= 0 { uses[t].calls.append((callee, position, Int(argc))) }
+                    for t in pop().sources { uses[t].calls.append((callee, position, Int(argc))) }
                     position -= 1
                 }
-                stack.append(-1)
+                stack.append(Cell())
             case let .each(op, _, _):
                 escape(pop())
                 if op == .reduce { escape(pop()) }
-                stack.append(-1)
+                stack.append(Cell())
             case .frame:
                 break
             case .store:
