@@ -1633,7 +1633,6 @@ public final class Scene3DModel {
     func propagateVisibility() {
         for n in nodes {
             n.shown = n.visible && (n.parent < 0 || n.parent >= nodes.count || nodes[n.parent].shown)
-            n.rest = .changed
         }
     }
 
