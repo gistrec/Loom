@@ -219,6 +219,7 @@ public struct Expr: Hashable {
     var iterates = false
     private(set) var refinable = false
     private(set) var extendsLocal = false
+    private(set) var isShared = false
     public var code: [Instr]
     var exec: [Instr] = []
     private var depSet: SlotSet
@@ -401,12 +402,50 @@ public struct Expr: Hashable {
     public static func link(_ exprs: inout [Expr]) {
         guard let first = exprs.indices.first(where: { exprs[$0].calls }) else { return }
         linkCallers(&exprs, from: first)
+        markShared(&exprs, from: first)
         var bodies = Set<Int32>()
         for i in first..<exprs.count where exprs[i].iterates {
             for case let .each(.reduce, f, _) in exprs[i].code where exprs.indices.contains(Int(f)) && bodies.insert(f).inserted {
                 exprs[Int(f)].extendsLocal = extendsLocal(exprs[Int(f)].code)
             }
         }
+    }
+
+    private struct SharedWork {
+        var height = 0
+        var iterates = false
+    }
+
+    private static func markShared(_ exprs: inout [Expr], from first: Int) {
+        var known: [Int32: SharedWork?] = [:]
+        for i in first..<exprs.count where exprs[i].calls {
+            for case let .apply(f, 0) in exprs[i].code where exprs.indices.contains(Int(f)) && !exprs[Int(f)].isShared && exprs[Int(f)].calls {
+                if let work = sharedWork(f, exprs, &known), work.iterates { exprs[Int(f)].isShared = true }
+            }
+        }
+    }
+
+    private static func sharedWork(_ f: Int32, _ exprs: [Expr], _ known: inout [Int32: SharedWork?]) -> SharedWork? {
+        if let work = known[f] { return work }
+        known[f] = .some(nil)
+        guard exprs.indices.contains(Int(f)) else { return nil }
+        var work = SharedWork()
+        for instruction in exprs[Int(f)].code {
+            let callee: Int32
+            switch instruction {
+            case .host, .call(.random, _), .call(.uuid, _), .call(.imageSize, _), .call(.symbolAvailable, _): return nil
+            case let .apply(g, _): callee = g
+            case let .each(_, g, _):
+                callee = g
+                work.iterates = true
+            default: continue
+            }
+            guard let inner = sharedWork(callee, exprs, &known), inner.height < VM.sharedHeight else { return nil }
+            work.height = Swift.max(work.height, inner.height + 1)
+            work.iterates = work.iterates || inner.iterates
+        }
+        known[f] = work
+        return work
     }
 
     static func extendsLocal(_ code: [Instr]) -> Bool {
@@ -629,6 +668,12 @@ public enum VM {
     public static let callDepthLimit = 32
     public static let tailDepthLimit = 96
     static let tailDepthUnit = 128
+    static let sharedHeight = 12
+
+    @inline(__always)
+    static func shares(at depth: Int) -> Bool {
+        depth % tailDepthUnit < callDepthLimit - sharedHeight - 1 && depth / tailDepthUnit < tailDepthLimit - sharedHeight - 1
+    }
     public static let stringLimit = 1 << 20
 
     public static func eval(_ expr: Expr, slots: [Value], locals: [Value], env: LoomEnvironment?, program: [Expr] = []) -> Value {
@@ -952,6 +997,12 @@ public enum VM {
                     break
                 }
                 let callee = program[Int(f)]
+                if callee.isShared, n == 0, stack.probe == nil, shares(at: depth), let result = (env as? HostEnvironment)?.runtime?.sharedResult(f) {
+                    steps += result.steps + 1 + cost(result.value)
+                    if steps > stepLimit { return .null }
+                    stack.append(result.value)
+                    break
+                }
                 let base = stack.count - n
                 stack.probe?.enter(f, base: base, count: n)
                 let r: Value

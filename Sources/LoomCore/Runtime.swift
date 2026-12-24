@@ -1320,7 +1320,10 @@ public final class LoomRuntime {
     public private(set) var lastActionError: String?
     private let spanTextLayout: LoomSpanTextLayout?
     private var hostEnvironment: HostEnvironment? {
-        didSet { hostEnvironment?.imageSizes = imageSizes }
+        didSet {
+            hostEnvironment?.imageSizes = imageSizes
+            hostEnvironment?.runtime = self
+        }
     }
 
     public var imageSizes: ((String) -> CGSize?)? {
@@ -1556,7 +1559,9 @@ public final class LoomRuntime {
         guard !isPreparingLazyRowResource else { return }
         refreshing = true
         let saved = beginMarks()
+        let outerPass = beginSharing()
         update(root, changed: SlotSet(), localsChanged: false)
+        endSharing(outerPass)
         parkedLazyRows.removeAll()
         markEpoch = saved
         if !boundaries.isEmpty { handOffBoundaries() }
@@ -1685,6 +1690,7 @@ public final class LoomRuntime {
 
     private func noteChangedSlot(_ slot: Int) {
         actionEffects &+= 1
+        if !sharedResults.isEmpty { sharedResults.removeAll(keepingCapacity: true) }
         var set = SlotSet()
         swap(&set, &changedSlots)
         set.insert(slot)
@@ -2888,7 +2894,9 @@ public final class LoomRuntime {
         if trust < .app { resetSlotLimits(reusing: projectionBatch) }
         resolveHost()
         meterEnter()
+        let outerPass = beginSharing()
         self.root = instantiate(document.root, scope: LocalScope.empty, parent: nil)
+        endSharing(outerPass)
         meterLeave()
         isBuildingInitialTree = false
         var fresh = UpdateResult()
@@ -4010,7 +4018,9 @@ public final class LoomRuntime {
             if trust < .app { beginRestrictedAction() }
         }
         var locals = locals
+        let outerPass = beginSharing()
         run(ops, locals: &locals)
+        endSharing(outerPass)
         if !outer { running = false }
     }
 
@@ -4043,6 +4053,33 @@ public final class LoomRuntime {
     private func eval(_ e: Int32, _ locals: [Value]) -> Value {
         eval(e, ValueBuffer(locals))
     }
+
+    private var sharesResults = false
+    private var sharedResults: [Int32: (value: Value, steps: Int)] = [:]
+
+    private func beginSharing() -> Bool {
+        let outer = sharesResults
+        sharesResults = true
+        return outer
+    }
+
+    private func endSharing(_ outer: Bool) {
+        sharesResults = outer
+        if !outer, !sharedResults.isEmpty { sharedResults.removeAll(keepingCapacity: true) }
+    }
+
+    fileprivate func evaluateShared(_ f: Int32) -> (value: Value, steps: Int)? {
+        guard profiler == nil else { return nil }
+        let before = work, evaluations = stats.evaluations
+        let value = eval(f, ValueBuffer.empty)
+        let result = (value: value, steps: work - before)
+        work = before
+        stats.evaluations = evaluations
+        if sharesResults, exceeded == nil, lastActionError == nil || trust == .app { sharedResults[f] = result }
+        return result
+    }
+
+    func sharedResult(_ f: Int32) -> (value: Value, steps: Int)? { sharedResults[f] ?? evaluateShared(f) }
 
     private func eval(_ e: Int32, _ locals: ValueBuffer) -> Value {
         if let profiler { return profiledEval(e, locals, profiler) }
@@ -4787,8 +4824,10 @@ public final class LoomRuntime {
             let saved = beginMarks()
             let outerChanges = activeSlotChanges
             activeSlotChanges.formUnion(changed)
+            let outerPass = beginSharing()
             update(root, changed: changed, localsChanged: false)
             runSelectors(changed)
+            endSharing(outerPass)
             activeSlotChanges = outerChanges
             discardParkedLazyRows(reading: changed)
             if hasFlushListOps {
@@ -8295,6 +8334,7 @@ final class HostEnvironment: LoomEnvironment, LoomSeedObserver {
     var inner: LoomEnvironment?
     let pure: [(([Value]) -> Value)?]
     let regexPrograms = LoomRegex.ProgramCache()
+    weak var runtime: LoomRuntime?
 
     init(inner: LoomEnvironment?, pure: [(([Value]) -> Value)?]) {
         self.inner = inner
