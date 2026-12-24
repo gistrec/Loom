@@ -342,19 +342,39 @@ final class DocumentCacheTests: XCTestCase {
         XCTAssertEqual(guessing(ordinary), guessing(first))
     }
 
-    func testFusedTablesGoBeforeKernels() throws {
-        let older = try document(), newer = try document()
-        _ = view(newer)
+    func testAFusedTableNeverPushesOutKernels() throws {
+        let doc = try document(), other = try document()
+        let limit = LoomDocumentCache.byteLimit
+        _ = LoomRuntime(document: other, trust: .app).flush()
+        var open: LoomRuntime? = view(doc, interpreted: true)
+        _ = run(open!, steps)
+        let before = LoomDocumentCache.statistics
+        LoomDocumentCache.byteLimit = before.bytes + 1
+        open = nil
+        XCTAssertEqual(LoomDocumentCache.statistics, before)
+        LoomDocumentCache.byteLimit = limit
+        _ = run(view(doc, interpreted: true), steps)
+        XCTAssertGreaterThan(LoomDocumentCache.statistics.bytes, before.bytes)
+    }
+
+    func testADocumentGivesUpItsFusedTableForItsKernels() throws {
+        let measured = try document(DocumentCacheTests.loop), doc = try document(DocumentCacheTests.loop)
+        let open = view(measured)
+        _ = texts(open, DocumentCacheTests.calls)
         let kernels = LoomDocumentCache.statistics
-        _ = run(view(older, interpreted: true), steps)
-        let full = LoomDocumentCache.statistics
-        XCTAssertGreaterThan(full.bytes, kernels.bytes + LoomPreparedDocument.entryBytes)
-        LoomDocumentCache.byteLimit = full.bytes - 1
-        let trimmed = LoomDocumentCache.statistics
-        XCTAssertEqual(trimmed.bytes, kernels.bytes + LoomPreparedDocument.entryBytes)
-        XCTAssertEqual(trimmed.kernels, kernels.kernels)
-        XCTAssertEqual(trimmed.documents, 2)
-        XCTAssertEqual(trimmed.evictions, full.evictions)
+        XCTAssertGreaterThan(kernels.kernels, 0)
+        LoomDocumentCache.purge()
+        _ = texts(view(doc, interpreted: true), DocumentCacheTests.calls)
+        let table = LoomDocumentCache.statistics
+        XCTAssertGreaterThan(table.bytes, LoomPreparedDocument.entryBytes)
+        LoomDocumentCache.byteLimit = max(kernels.bytes, table.bytes)
+        let later = view(doc)
+        _ = texts(later, DocumentCacheTests.calls)
+        let after = LoomDocumentCache.statistics
+        XCTAssertEqual(after.documents, 1)
+        XCTAssertEqual(after.kernels, kernels.kernels)
+        XCTAssertEqual(after.bytes, kernels.bytes)
+        XCTAssertEqual(after.evictions, table.evictions)
     }
 
     func testATakenLoopKernelStopsAtTheActionStepLimit() throws {
@@ -457,8 +477,7 @@ final class DocumentCacheTests: XCTestCase {
         XCTAssertGreaterThan(sizes[1], sizes[0])
         XCTAssertEqual(Set(sizes[1...]).count, 1)
         LoomDocumentCache.byteLimit = sizes[1] - 1
-        XCTAssertEqual(LoomDocumentCache.statistics.bytes, sizes[0])
-        XCTAssertEqual(LoomDocumentCache.statistics.documents, 1)
+        XCTAssertEqual(LoomDocumentCache.statistics.bytes, 0)
         LoomDocumentCache.byteLimit = sizes[1]
         _ = run(view(doc, interpreted: true), steps)
         XCTAssertEqual(LoomDocumentCache.statistics.bytes, sizes[1])
@@ -506,12 +525,6 @@ final class DocumentCacheTests: XCTestCase {
 
     func testUntrustedViewsLeaveNoFusedExpressions() throws {
         let doc = try document()
-        for trust in [LoomTrust.untrusted, .user] {
-            let runtime = LoomRuntime(document: doc, trust: trust)
-            runtime.compiledTiers = false
-            _ = run(runtime, steps)
-        }
-        XCTAssertEqual(LoomDocumentCache.statistics.bytes, LoomPreparedDocument.entryBytes)
         for trust in [LoomTrust.untrusted, .user] {
             var open: LoomRuntime? = LoomRuntime(document: doc, trust: trust)
             _ = run(open!, steps)

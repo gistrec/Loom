@@ -230,9 +230,7 @@ public enum LoomDocumentCache {
             }
 
             mutating func trim(keeping kept: ObjectIdentifier?) {
-                while bytes > byteLimit, let oldest = entries.values.filter({ $0.prepared.fusedBytes > 0 }).min(by: { $0.prepared.lastUse < $1.prepared.lastUse }) {
-                    dropFused(oldest.prepared)
-                }
+                if let kept, let entry = entries[kept], entry.prepared.bytes > byteLimit { dropFused(entry.prepared) }
                 if let kept, let entry = entries[kept], entry.prepared.bytes > byteLimit {
                     remove(kept)
                     evictions += 1
@@ -371,12 +369,11 @@ public enum LoomDocumentCache {
             var replaced = fused
             withLock { state in
                 let added = size - prepared.fusedBytes
-                guard !prepared.evicted, fused.count > prepared.fused.count, prepared.bytes + added <= state.byteLimit else { return }
+                guard !prepared.evicted, fused.count > prepared.fused.count, state.bytes + added <= state.byteLimit else { return }
                 swap(&replaced, &prepared.fused)
                 prepared.fusedBytes = size
                 prepared.bytes += added
                 state.bytes += added
-                state.trim(keeping: prepared.key)
             }
         }
 
