@@ -167,6 +167,7 @@ final class SceneRestTests: XCTestCase {
     func testAReturningChildFollowsAParentThatMovedWithoutIt() throws {
         let stage = try SceneStage(nodes: """
             Group { Mesh(.box).hidden(away).id("wheel") }.position([x, 0, 0]).id("cart")
+            if !away { Light(.ambient) }
             """, states: "state x = 0\nstate away = false")
         stage.run(0.1)
         let cart = try stage.node("cart"), wheel = try stage.node("wheel")
@@ -182,6 +183,19 @@ final class SceneRestTests: XCTestCase {
         XCTAssertTrue(try stage.node("wheel") === wheel)
         XCTAssertEqual(wheel.worldPosition, F3(3, 0, 0))
         XCTAssertEqual(cart.lo, wheel.lo)
+    }
+
+    func testVisibilityWrittenPastTheDocumentReachesNodesAtRest() throws {
+        let stage = try SceneStage(nodes: "Mesh(.box).id(\"crate\")")
+        stage.run(0.1)
+        let crate = try stage.node("crate")
+        XCTAssertEqual(crate.rest, .still)
+        for visible in [false, true] {
+            crate.visible = visible
+            stage.scene.visibilityDirty = true
+            stage.step()
+            XCTAssertEqual(crate.hasBounds, visible)
+        }
     }
 
     func testAChainOfAttachmentsStaysInPlace() throws {
