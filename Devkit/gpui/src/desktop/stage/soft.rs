@@ -935,7 +935,42 @@ pub(in crate::desktop) fn round_channel(value: f32) -> u8 {
     if value < 0.5 { 0 } else { (value + 0.5) as u8 }
 }
 
+thread_local! {
+    static OVER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[track_caller]
+fn tally(kind: &'static str, pixels: &[u8]) {
+    use std::{collections::BTreeMap, io::Write, sync::Mutex};
+    static SEEN: Mutex<(u64, BTreeMap<(&str, &str, u32), [u64; 5]>)> = Mutex::new((0, BTreeMap::new()));
+    let place = std::panic::Location::caller();
+    let (mut over, mut most, mut clear) = (0, 0, 0);
+    for [a, b, c, alpha] in pixels.as_chunks::<4>().0 {
+        let above = a.max(b).max(c).saturating_sub(*alpha);
+        over += u64::from(above > 0);
+        most = most.max(u64::from(above));
+        clear += u64::from(*alpha > 0 && *alpha < 255);
+    }
+    OVER.set(OVER.get() + over);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let row = seen.1.entry((kind, place.file(), place.line())).or_default();
+    *row = [row[0] + 1, row[1] + pixels.len() as u64 / 4, row[2] + clear, row[3] + over, row[4].max(most)];
+    seen.0 += 1;
+    if over > 0 && !place.file().ends_with("layer.rs") {
+        let _ = writeln!(std::io::stderr(), "OVERALPHA FOUND {kind} {}:{} pixels {over} by {most}", place.file(), place.line());
+    }
+    if seen.0.is_power_of_two() || seen.0 % 256 == 0 {
+        let mut text = format!("OVERALPHA TABLE after {} pictures\n", seen.0);
+        for ((kind, file, line), [pictures, all, clear, over, most]) in &seen.1 {
+            text += &format!("OVERALPHA ROW {kind} {file}:{line} pictures {pictures} pixels {all} half-clear {clear} over {over} by {most}\n");
+        }
+        let _ = std::io::stderr().write_all(text.as_bytes());
+    }
+}
+
+#[track_caller]
 pub(super) fn bitmap(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
+    tally("bitmap", &pixels);
     swap_red_and_blue(&mut pixels);
     let image = BgraImage::keep_premultiplied(width, height, pixels).ok()?;
     Some(Arc::new(RenderImage::from_frames([ImageFrame { image, delay: Duration::ZERO }])))
@@ -1439,6 +1474,7 @@ fn shade(s: &mut super::Stage, start: usize, offset: [f32; 2], sigma: f32, color
             [blue, green, red, 1.].map(|v| (v * alpha).round() as u8)
         });
         let pixels: Vec<_> = soft.pixels.iter().map(|&alpha| inks[usize::from(alpha)]).collect();
+        tally("shade", pixels.as_flattened());
         let Ok(bgra) = BgraImage::keep_premultiplied(soft.width, soft.height, pixels.into_flattened()) else {
             s.layers.put_scratch_key(key);
             return None;
@@ -3577,5 +3613,223 @@ mod mixing {
         let (shader, processor) = (shot("shapes", 320., || on_the_screen(shapes)), shot("shapes", 320., || in_a_picture(shapes)));
         let far = shader.pixels().zip(processor.pixels()).filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 3)).count();
         assert!(far < 200, "{far} pixels, the furthest {:?}", furthest(&shader, &processor));
+    }
+}
+
+#[cfg(test)]
+mod over_alpha {
+    use super::super::{
+        begin, layer::{loom_fade_begin, loom_fade_end, loom_mix_end, loom_round_begin, loom_round_end}, loom_blend, loom_gradient, loom_gradient_stop, loom_group_begin, loom_group_end, loom_group_next,
+        loom_path_begin, loom_path_close, loom_path_cubic, loom_path_fill, loom_path_line, loom_path_move, loom_path_stroke, loom_quad, loom_shadow, reset,
+    };
+    use super::*;
+    use crate::desktop::{backdrop::{LoomBackdrop, loom_backdrop}, glass::set_window_effects, media::tests::exclusive};
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn next(&mut self, count: u32) -> u32 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            ((self.0 >> 20) % u64::from(count)) as u32
+        }
+
+        fn between(&mut self, low: f32, high: f32) -> f32 {
+            low + (high - low) * self.next(10_007) as f32 / 10_006.
+        }
+
+        fn share(&mut self) -> f32 {
+            match self.next(4) {
+                0 => 0.5,
+                1 => 0.25,
+                2 => 1.,
+                _ => self.between(0.01, 1.),
+            }
+        }
+
+        fn color(&mut self) -> u32 {
+            let channel = |dice: &mut Self| if dice.next(3) == 0 { 255 } else { dice.next(256) };
+            let [r, g, b] = [(); 3].map(|()| channel(self));
+            let alpha = if self.next(4) == 0 { 255 } else { self.next(256) };
+            r << 24 | g << 16 | b << 8 | alpha
+        }
+
+        fn gradient(&mut self) {
+            loom_gradient(self.between(0., 360.));
+            let count = 2 + self.next(4);
+            for stop in 0..count {
+                let color = self.color();
+                loom_gradient_stop((stop as f32 + self.between(0., 0.9)) / count as f32, color);
+            }
+        }
+
+        fn part(&mut self) {
+            let [x, y, w, h] = [self.between(-10., 60.), self.between(-10., 60.), self.between(4., 90.), self.between(4., 90.)];
+            let radius = if self.next(2) == 0 { 0. } else { self.between(0., 30.) };
+            match self.next(6) {
+                0 | 1 => {
+                    if self.next(3) == 0 {
+                        self.gradient();
+                    }
+                    if self.next(3) == 0 {
+                        loom_blend(1 + self.next(19), self.next(2) == 0);
+                    }
+                    let border = if self.next(3) == 0 { self.between(0.5, 4.) } else { 0. };
+                    let [color, edge] = [self.color(), self.color()];
+                    loom_quad(x, y, w, h, radius, radius, radius, radius, color, border, edge);
+                }
+                2 => {
+                    let color = self.color();
+                    loom_shadow(x, y, w, h, radius, radius, radius, radius, 1., 2., self.between(0.5, 14.), 0., false, color);
+                }
+                3 | 4 => {
+                    if self.next(2) == 0 {
+                        self.gradient();
+                    }
+                    loom_path_begin();
+                    loom_path_move(x, y);
+                    loom_path_line(x + w, y + 3.);
+                    loom_path_cubic(x + w, y + h, x + 5., y + h, x, y + h / 2.);
+                    loom_path_close();
+                    let color = self.color();
+                    if self.next(2) == 0 { loom_path_fill(color, self.next(2) == 0) } else { loom_path_stroke(color, self.between(0.4, 8.), self.next(3), self.next(3)) }
+                }
+                _ => {
+                    if loom_group_begin(x, y, w, h, self.next(2) == 0) {
+                        self.plain();
+                        let (kind, opacity) = (self.next(4), self.share());
+                        let is_double = kind == 0 || self.next(2) == 0;
+                        if is_double {
+                            loom_group_next();
+                            self.plain();
+                        }
+                        loom_group_end(kind, opacity);
+                        if is_double && kind != 0 {
+                            loom_group_end(1, opacity);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn plain(&mut self) {
+            for _ in 0..1 + self.next(3) {
+                let [x, y] = [self.between(0., 60.), self.between(0., 60.)];
+                let [color, w] = [self.color(), self.between(5., 80.) as u32];
+                loom_quad(x, y, w as f32, 40., 9., 9., 9., 9., color, 0., 0);
+            }
+        }
+
+        fn content(&mut self, depth: u32) {
+            for _ in 0..1 + self.next(5) {
+                self.part();
+                if depth > 0 && self.next(3) == 0 {
+                    self.wrapped(depth - 1);
+                }
+            }
+        }
+
+        fn wrapped(&mut self, depth: u32) {
+            let (kind, opacity) = (self.next(12), self.share());
+            match kind {
+                0 | 1 => {
+                    if loom_fade_begin() {
+                        self.content(depth);
+                        loom_fade_end(opacity);
+                    }
+                }
+                2 => {
+                    if loom_fade_begin() {
+                        self.content(depth);
+                        loom_mix_end(1 + self.next(19), self.next(2) == 0, opacity);
+                    }
+                }
+                3 | 4 => {
+                    if loom_turn_begin() {
+                        self.content(depth);
+                        if self.next(3) == 0 {
+                            loom_turn_clip(5., 5., 60., 60., 9., 9., 9., 9.);
+                        }
+                        let (sin, cos) = self.between(0., 6.3).sin_cos();
+                        let size = self.between(0.3, 2.);
+                        loom_turn_end(cos * size, sin * size, -sin * size, cos * size, 40., 40., opacity);
+                    }
+                }
+                5 | 6 => {
+                    loom_blur_begin();
+                    self.content(depth);
+                    loom_blur_end(self.between(0.2, 12.));
+                }
+                7 => {
+                    loom_reveal_begin();
+                    self.content(depth);
+                    loom_reveal_end(60., 50., self.between(0., 20.), self.next(2) == 0, 0.9, 0.2, -0.2, 0.9, 10., 10.);
+                }
+                8 => {
+                    loom_bend_begin();
+                    super::super::loom_clip_push(0., 0., 90., 90.);
+                    self.content(depth);
+                    super::super::loom_clip_pop();
+                    let geometry = [8., 8., 8., 8., 0., 0.8, 30., 1.2, 30., 1.2, 80., 1.];
+                    let alphas = [1., opacity, 0.3, 0.];
+                    loom_bend_end(self.between(40., 79.), 30., 0., geometry.as_slice().into(), alphas.as_slice().into());
+                }
+                9 => {
+                    loom_shade_begin();
+                    self.content(depth);
+                    let color = self.color();
+                    loom_shade_end(2., 3., self.between(0.3, 10.), color);
+                }
+                10 => {
+                    loom_round_begin();
+                    self.content(depth);
+                    loom_round_end(3., 3., 80., 80., 20., 12., 20., 12., false);
+                }
+                _ => {
+                    loom_effect_begin(0., 0., 90., 90., 10.);
+                    self.content(depth);
+                    let [x, y] = [self.between(0., 4.), self.between(0., 4.)];
+                    if self.next(3) == 0 {
+                        loom_effect_pass(x, y, self.next(4), 0., 0., 0., 0.);
+                    }
+                    for _ in 0..self.next(4) {
+                        super::super::super::shader::loom_shader_argument(self.between(0., 2.), self.between(0., 1.), self.between(0., 1.), 1.);
+                    }
+                    loom_effect_end(self.next(12), self.between(0., 3.), 0., 0., 90., 90., 90., 90., [].as_slice().into(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_drawing_never_gives_a_color_above_alpha() {
+        let _guard = exclusive();
+        let (mut bad, mut first) = (0, None);
+        for seed in 1..=60_000_u64 {
+            reset();
+            super::super::super::shader::reset();
+            set_window_effects(seed % 3 == 0);
+            let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            begin(rect(0., 0., 100., 100.), [1., 1.5, 2.][dice.next(3) as usize]);
+            let before = OVER.get();
+            if dice.next(3) > 0 {
+                dice.part();
+            }
+            dice.wrapped(2);
+            if dice.next(3) == 0 {
+                let look = LoomBackdrop {
+                    blur: dice.between(0., 12.), saturation: dice.between(0., 2.), brightness: dice.between(-0.3, 0.3), edge: 0., opacity: dice.share(),
+                    tone: dice.color(), darken: dice.color(), tint: dice.color(),
+                };
+                loom_backdrop(5., 5., 70., 70., 6., 6., 6., 6., look, [].as_slice().into());
+            }
+            if OVER.get() > before {
+                bad += 1;
+                first = first.or(Some(seed));
+            }
+        }
+        reset();
+        assert!(bad == 0, "{bad} drawings, the first is {first:?}");
     }
 }
