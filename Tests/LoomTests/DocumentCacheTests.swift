@@ -336,13 +336,16 @@ final class DocumentCacheTests: XCTestCase {
         let first = view(doc)
         _ = texts(first, DocumentCacheTests.calls)
         XCTAssertEqual(first.loopKernels.count, 2)
-        _ = texts(view(doc, odd), DocumentCacheTests.calls)
+        let unusual = view(doc, odd)
+        _ = texts(unusual, DocumentCacheTests.calls)
+        XCTAssertEqual(unusual.loopKernels.count, 2)
+        XCTAssertLessThan(guessing(unusual).count, guessing(first).count)
         let ordinary = view(doc)
         XCTAssertEqual(texts(ordinary, DocumentCacheTests.calls), texts(view(try document(source), interpreted: true), DocumentCacheTests.calls))
         XCTAssertEqual(guessing(ordinary), guessing(first))
     }
 
-    func testAFusedTableNeverPushesOutKernels() throws {
+    func testAFusedTableIsStoredOnlyWhenThereIsRoom() throws {
         let doc = try document(), other = try document()
         let limit = LoomDocumentCache.byteLimit
         _ = LoomRuntime(document: other, trust: .app).flush()
