@@ -576,6 +576,9 @@ extension VM {
             } else {
                 currencyCode = nil
                 maxFractionDigits = option.asInt.map { max(0, min($0, 12)) }
+                if case let .int(integer) = input {
+                    return LoomFormatters.formatNumber(Int64(integer), locale: locale, maxFractionDigits: maxFractionDigits).map(string) ?? .null
+                }
             }
             let number: NSNumber
             if case let .int(integer) = input { number = LoomFormatters.exactNumber(Int64(integer)) } else { number = NSNumber(value: value) }
@@ -726,7 +729,7 @@ enum LoomFormatters {
     }
 
     private static let lock = NSLock()
-    private static var numberCache = BoundedCache<NumberKey, NumberFormatter>()
+    private static var numberCache = BoundedCache<NumberKey, NumberText>()
     private static var dateCache = BoundedCache<DateKey, DateFormatter>()
     private static var fixedDateCache = BoundedCache<FixedDateKey, DateFormatter>()
     #if canImport(Darwin)
@@ -751,23 +754,31 @@ enum LoomFormatters {
     }
 
     static func formatNumber(_ number: NSNumber, locale: Locale, currencyCode: String?, maxFractionDigits: Int?) -> String? {
-        let key = NumberKey(locale: locale, currencyCode: currencyCode, maxFractionDigits: maxFractionDigits)
         lock.lock()
         defer { lock.unlock() }
-        let formatter = numberCache.value(for: key) {
+        return numberText(NumberKey(locale: locale, currencyCode: currencyCode, maxFractionDigits: maxFractionDigits)).formatter.string(from: number)
+    }
+
+    static func formatNumber(_ value: Int64, locale: Locale, maxFractionDigits: Int?) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return numberText(NumberKey(locale: locale, currencyCode: nil, maxFractionDigits: maxFractionDigits)).string(value)
+    }
+
+    private static func numberText(_ key: NumberKey) -> NumberText {
+        numberCache.value(for: key) {
             let f = NumberFormatter()
-            f.locale = locale
-            if let currencyCode {
+            f.locale = key.locale
+            if let currencyCode = key.currencyCode {
                 f.numberStyle = .currency
                 f.currencyCode = currencyCode
             } else {
                 f.numberStyle = .decimal
-                if let maxFractionDigits { f.maximumFractionDigits = maxFractionDigits }
+                if let maxFractionDigits = key.maxFractionDigits { f.maximumFractionDigits = maxFractionDigits }
             }
-            LoomLocaleFormatters.applyGrouping(to: f, locale: locale)
-            return f
+            LoomLocaleFormatters.applyGrouping(to: f, locale: key.locale)
+            return NumberText(f)
         }
-        return formatter.string(from: number)
     }
 
     static func formatDate(_ date: Date, locale: Locale, timeZone: TimeZone, style: DateStyle) -> String {

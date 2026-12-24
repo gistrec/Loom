@@ -292,12 +292,12 @@ public enum LoomStandardLibrary {
         return calendar
     }()
 
-    static let grouping: NumberFormatter = {
+    private static let grouping: NumberText = {
         let f = NumberFormatter()
         f.locale = LoomEnvironmentDefaults.locale
         f.numberStyle = .decimal
         LoomLocaleFormatters.applyGrouping(to: f, locale: LoomEnvironmentDefaults.locale)
-        return f
+        return NumberText(f)
     }()
 
     static let dateTimeFormatter = clockFormatter(includeDate: true)
@@ -471,7 +471,7 @@ public enum LoomStandardLibrary {
     private static func formatNumber(_ value: Int64) -> String {
         formatLock.lock()
         defer { formatLock.unlock() }
-        return grouping.string(from: LoomFormatters.exactNumber(value)) ?? String(value)
+        return grouping.string(value) ?? String(value)
     }
 
     private static func localDayStart(year: Int, month: Int, day: Int) -> Int? {
