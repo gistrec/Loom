@@ -2615,6 +2615,8 @@ public final class LoomRuntime {
     private static let treeNone: UInt8 = 255
     private let prepared: LoomPreparedDocument?
     private let sharedKernels: [LoomPreparedDocument.CachedKernel?]
+    private var costlyCalls: LoomCostlyCalls
+    private var examinedCalls = SlotSet()
     private var kernelState: [UInt8] = []
     private var kernels: [Kernel?] = []
     private static let kernelAfter: UInt8 = 16
@@ -2876,6 +2878,7 @@ public final class LoomRuntime {
         self.exprs = document.exprs
         self.nodes = document.nodes
         self.nodeReads = LoomNodeReadTable(nodes: document.nodes, exprs: document.exprs)
+        costlyCalls = LoomCostlyCalls(prepared?.knownCostlyCalls() ?? [:])
         let scan = projectionBatch?.scan ?? prepared?.scan ?? LoomDocumentScan(document)
         self.hasPagers = scan.hasPagers
         self.declinesFocus = scan.declinesFocus
@@ -4174,7 +4177,12 @@ public final class LoomRuntime {
         if let value = search.eval(i, slots: slots, locals: locals, program: exprs, work: &work) {
             return value
         }
+        let isCostly = costlyCalls.contains(i)
+        let key = isCostly ? costlyKey(costlyCalls.calls[i], locals) : nil
+        if let key, let text = prepared?.result(of: key) { return .string(text) }
+        let before = work
         if let value = runKernel(i, locals, allowance: LoomRuntimeLimits.appExpressionSteps) {
+            if isCostly || work - before >= LoomCostlyCall.leastSteps { noteCost(i, locals, value, key, work - before) }
             return value
         }
         noteInterpreted(i)
@@ -4187,7 +4195,26 @@ public final class LoomRuntime {
         swap(&stack, &vmStack)
         work += spent
         if spent >= LoomRuntime.expensiveSteps { compileNextTime(i, after: spent) }
+        if isCostly || spent >= LoomCostlyCall.leastSteps { noteCost(i, locals, value, key, spent) }
         return value
+    }
+
+    @inline(never)
+    private func costlyKey(_ call: LoomCostlyCall?, _ locals: ValueBuffer) -> LoomCostlyCall.Key? {
+        call?.key(slots: slots, locals: locals, environment: hostEnvironment ?? environment, exprs: exprs)
+    }
+
+    @inline(never)
+    private func noteCost(_ i: Int, _ locals: ValueBuffer, _ value: Value, _ known: LoomCostlyCall.Key?, _ steps: Int) {
+        guard let prepared, steps >= LoomCostlyCall.cheapSteps, case let .string(text) = value else { return costlyCalls.remove(i) }
+        var call = costlyCalls.calls[i]
+        if call == nil, !examinedCalls.contains(i) {
+            examinedCalls.insert(i)
+            call = LoomCostlyCall(i, exprs)
+        }
+        guard let call, let key = known ?? costlyKey(call, locals) else { return costlyCalls.remove(i) }
+        if !costlyCalls.contains(i) { costlyCalls.insert(call, at: i) }
+        prepared.keep(text, of: key, call, at: i)
     }
 
     private lazy var callCancelAwaits: () -> Void = { [weak self] in
