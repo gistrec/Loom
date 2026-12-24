@@ -153,7 +153,7 @@ final class DocumentCacheTests: XCTestCase {
                 runtime.set("k", .int(k + 1))
                 _ = runtime.flush()
             }
-            var text = ""
+            var text = runtime.root.style.text
             runtime.root.forEachDescendant { text += $0.style.text }
             out.append(text)
         }
