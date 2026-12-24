@@ -1232,14 +1232,30 @@ public final class LoomRuntime {
     public let hasBusy: Bool
     package let hasTransitions: Bool
     package let hasOpacity: Bool
-    public private(set) var busyGeneration = 0
-    public private(set) var changeCount = 0
-    public private(set) var childGeneration = 0
+    private var storedBusyGeneration = 0
+    private var storedChangeCount = 0
+    private var storedChildGeneration = 0
+    private var storedHierarchyGeneration = 0
+    public private(set) var busyGeneration: Int {
+        get { storedBusyGeneration }
+        set { storedBusyGeneration = newValue }
+    }
+    public private(set) var changeCount: Int {
+        get { storedChangeCount }
+        set { storedChangeCount = newValue }
+    }
+    public private(set) var childGeneration: Int {
+        get { storedChildGeneration }
+        set { storedChildGeneration = newValue }
+    }
     public private(set) var hasBeenBusy: Bool
     public let hasTabOptOuts: Bool
     public let hasAdjustables: Bool
     private var scrollTargetBranches = Set<Int32>()
-    package private(set) var hierarchyGeneration = 0
+    package private(set) var hierarchyGeneration: Int {
+        get { storedHierarchyGeneration }
+        set { storedHierarchyGeneration = newValue }
+    }
     var storedScrollTargetGeneration = 0
     var storedRealizedTooltipCount = 0
     package private(set) var scrollTargetGeneration: Int {
@@ -1258,7 +1274,11 @@ public final class LoomRuntime {
     }
     private var isBuildingInitialTree = true
     package var traceInput: ((String, String, [Value]) -> Void)?
-    public private(set) var slots: [Value]
+    private var storedSlots: [Value]
+    public private(set) var slots: [Value] {
+        get { storedSlots }
+        _modify { yield &storedSlots }
+    }
     private var storedRoot: Element?
     public private(set) var root: Element! {
         get { storedRoot }
@@ -1266,8 +1286,13 @@ public final class LoomRuntime {
     }
     public weak var delegate: LoomRuntimeDelegate?
     weak var documentScope: LoomDocumentScope?
+    private var storedEnvironment: LoomEnvironment?
     public var environment: LoomEnvironment? {
-        didSet { hostEnvironment?.inner = environment }
+        get { storedEnvironment }
+        set {
+            storedEnvironment = newValue
+            hostEnvironment?.inner = newValue
+        }
     }
     public var libraries: LoomLibraries? {
         didSet { resolveHost() }
@@ -2890,10 +2915,10 @@ public final class LoomRuntime {
         self.hasOpacity = scan.hasOpacity
         self.hasTabOptOuts = scan.hasTabOptOuts
         self.hasAdjustables = scan.hasAdjustables
-        self.environment = environment
+        self.storedEnvironment = environment
         self.imageSizes = imageSizes
         self.spanTextLayout = spanTextLayout
-        self.slots = projectionBatch?.slots ?? document.state.map { initialState[$0.name] ?? $0.initial }
+        self.storedSlots = projectionBatch?.slots ?? document.state.map { initialState[$0.name] ?? $0.initial }
         if trust < .app { resetSlotLimits(reusing: projectionBatch) }
         resolveHost()
         meterEnter()
@@ -4171,7 +4196,8 @@ public final class LoomRuntime {
             work += steps
             return v
         }
-        if let value = search.eval(i, slots: slots, locals: locals, program: exprs, work: &work) {
+        if exprs[i].code.count == 2, let value = search.eval(i, slots: slots, locals: locals, program: exprs, work: &steps) {
+            work += steps - 1
             return value
         }
         if let value = runKernel(i, locals, allowance: LoomRuntimeLimits.appExpressionSteps) {
