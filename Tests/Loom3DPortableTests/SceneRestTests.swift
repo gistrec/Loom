@@ -118,12 +118,12 @@ final class SceneRestTests: XCTestCase {
                 default: items.swapAt(at, dice.roll(items.count))
                 }
                 for (scene, stage) in [(live.scene, live), (full.scene, full)] {
-                    if scene === full.scene { scene.nodes.forEach { $0.settled = false } }
+                    if scene === full.scene { scene.nodes.forEach { $0.rest = .changed } }
                     try show(items, lift: lift, linked: linked, on: stage)
                     if reset { stage.physics?.reset(scene) }
                 }
                 for frame in 0..<5 {
-                    full.scene.nodes.forEach { $0.settled = false }
+                    full.scene.nodes.forEach { $0.rest = .changed }
                     live.step(1 / 30)
                     full.step(1 / 30)
                     XCTAssertEqual(live.scene.nodes.count, full.scene.nodes.count)
@@ -133,7 +133,7 @@ final class SceneRestTests: XCTestCase {
                         guard bits(pair.0) == bits(pair.1) else {
                             return XCTFail("seed \(seed), change \(change), frame \(frame), node \(index), \(pair.0.kind)")
                         }
-                        if pair.0.moved { placed += 1 } else { rested += 1 }
+                        if pair.0.rest == .still { rested += 1 } else { placed += 1 }
                     }
                 }
             }
@@ -150,7 +150,7 @@ final class SceneRestTests: XCTestCase {
             """, states: "state x = 0")
         func moved() throws -> [String] {
             stage.step()
-            return try ["crate", "cart", "axle", "wheel", "mill", "sail"].filter { try stage.node($0).moved }
+            return try ["crate", "cart", "axle", "wheel", "mill", "sail"].filter { try stage.node($0).rest != .still }
         }
         XCTAssertEqual(try moved().count, 6)
         XCTAssertEqual(try moved(), ["mill", "sail"])
