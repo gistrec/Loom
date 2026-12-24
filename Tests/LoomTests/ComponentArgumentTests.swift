@@ -238,11 +238,13 @@ final class ComponentArgumentTests: XCTestCase {
         check("a new language without a refresh", 12) {
             languages[$0] = Language("x", "en_US")
             runtimes[$0].environment = languages[$0]
+            if $0 == 1 { runtimes[$0].refreshEnvironment() }
             runtimes[$0].set("other", .int(2))
         }
         check("new libraries without a refresh", 18) {
             rulers[$0] = Ruler(scale: 3)
             runtimes[$0].libraries = rulers[$0].libraries
+            if $0 == 1 { runtimes[$0].refreshEnvironment() }
             runtimes[$0].set("other", .int(3))
         }
         check("an argument", 21) { runtimes[$0].set("n", .int(40)) }

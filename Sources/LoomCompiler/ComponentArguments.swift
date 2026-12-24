@@ -159,7 +159,7 @@ extension Codegen {
                     functionSteps[function] = .some(nil)
                     return nil
                 case let .apply(body, _):
-                    if body == function { steps += ArgumentCost.repeated }
+                    if body == current { steps += ArgumentCost.repeated }
                     callee = body
                 case let .each(_, body, _):
                     steps += ArgumentCost.repeated
