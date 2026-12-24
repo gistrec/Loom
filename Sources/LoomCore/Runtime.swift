@@ -7579,16 +7579,33 @@ public final class LoomRuntime {
         case none
     }
 
-    private func revealPlans(_ children: NodeChildren, resolveBindings: Bool) -> [RevealPlan] {
+    private func callsHost(_ x: Int32) -> Bool {
+        var visited = Set<Int32>(), rest = [x]
+        while let next = rest.popLast() {
+            guard exprs.indices.contains(Int(next)), visited.insert(next).inserted else { continue }
+            if exprs[Int(next)].code.contains(where: { if case .host = $0 { true } else { false } }) { return true }
+            for callee in exprs[Int(next)].callees() { rest.append(Int32(callee.index)) }
+        }
+        return false
+    }
+
+    private func revealPlans(_ children: NodeChildren, resolveHostBindings: Bool) -> [RevealPlan] {
         var expressions: [Int32] = []
         func note(_ prop: PropValue?) {
             if case let .expr(x)? = prop { expressions.append(x) }
         }
-        func plan(_ i: Int32, depth: Int) -> RevealPlan {
+        func plan(_ i: Int32, depth: Int, waiting: Set<Int32>) -> RevealPlan {
             guard depth < 32 else { return .none }
             let node = nodes[Int(i)]
+            var waiting = waiting
+            if node.kind == .bind, !resolveHostBindings {
+                for (index, prop) in node.props.enumerated() {
+                    guard case let .expr(x) = prop.value else { continue }
+                    if callsHost(x) || waiting.contains(where: { expressionReadsLocal(x, index: $0) }) { waiting.insert(Int32(node.locals) + Int32(index)) }
+                }
+            }
             let first = expressions.count
-            let children = node.children.map { plan($0, depth: depth + 1) }
+            let children = node.children.map { plan($0, depth: depth + 1, waiting: waiting) }
             let hasIDs = children.contains {
                 if case .none = $0 { return false }
                 return true
@@ -7606,8 +7623,7 @@ public final class LoomRuntime {
                 return .loop(i, items, children)
             case .bind:
                 guard hasIDs else { return .none }
-                guard resolveBindings else { return .view(nil, children) }
-                let required = requiredBindings(node, expressions: &expressions, from: first)
+                let required = requiredBindings(node, expressions: &expressions, from: first).filter { !waiting.contains(Int32(node.locals) + Int32($0)) }
                 if required.isEmpty && children.count == 1 { return children[0] }
                 return .bind(i, required, children)
             default:
@@ -7618,7 +7634,7 @@ public final class LoomRuntime {
             }
         }
         return children.compactMap { child in
-            let result = plan(child, depth: 0)
+            let result = plan(child, depth: 0, waiting: [])
             if case .none = result { return nil }
             return result
         }
@@ -7689,8 +7705,7 @@ public final class LoomRuntime {
                 continue
             }
             guard !items.isEmpty else { continue }
-            let resolveBindings = lazyRowResources?.bindings[ObjectIdentifier(fe)] == nil
-            let plans = revealPlans(node.children, resolveBindings: resolveBindings)
+            let plans = revealPlans(node.children, resolveHostBindings: lazyRowResources?.bindings[ObjectIdentifier(fe)] == nil)
             guard !plans.isEmpty else { continue }
             var locals = rowLocals(fe, node: node, item: .null, index: 0)
             let itemSlot = locals.count - 2

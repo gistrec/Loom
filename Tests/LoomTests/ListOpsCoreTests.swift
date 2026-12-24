@@ -123,6 +123,51 @@ final class ListOpsCoreTests: XCTestCase {
         XCTAssertEqual(reads, [97])
     }
 
+    func testRowIDSearchResolvesBindingsThatNeedNoHostBeforeResourcesArePrepared() throws {
+        let libraries = LoomLibraries([LoomLibrary(name: "probe", summary: "Row presentation", functions: [
+            LoomFunction("ready", ["item"], kind: .pure, access: .public, summary: "Ready")
+        ])])
+        var prepared: [Int] = []
+        var reads: [Int] = []
+        libraries.implement("probe.ready") { args in
+            let item = args[0].asInt ?? -1
+            reads.append(item)
+            return .bool(prepared.contains(item))
+        }
+        let document = try LoomCompiler.compile(#"""
+        import probe
+        state rows = range(100)
+        func card(item) = ["id": "row-\(item)", "title": "Title \(item)"]
+        func waiting(item) = probe.ready(item) ? "ready" : "waiting"
+        List {
+            for item in rows key item {
+                let shown = card(item)
+                let status = waiting(item)
+                let late = status + str(item)
+                VStack {
+                    let inner = shown.id + "-inner"
+                    Text(shown.title)
+                    Text(status).id(inner)
+                    Text(late).id(late)
+                }.id(shown.id)
+            }
+        }
+        """#, libraries: libraries)
+        let runtime = LoomRuntime(document: document, libraries: libraries, trust: .app)
+        let list = try XCTUnwrap(runtime.lazyForEaches.first)
+        XCTAssertTrue(runtime.bindLazyRowResources(to: list, prepare: { _, value in
+            prepared.append(value.asInt ?? -1)
+        }, retire: { _ in }))
+        XCTAssertNil(runtime.realizeRow(withId: "missing", in: list))
+        XCTAssertNil(runtime.realizeRow(withId: "waiting97", in: list))
+        XCTAssertTrue(reads.isEmpty)
+        let row = try XCTUnwrap(runtime.realizeRow(withId: "row-97", in: list))
+        XCTAssertEqual(runtime.rowKey(of: row), 97)
+        XCTAssertEqual(runtime.rowKey(of: try XCTUnwrap(runtime.realizeRow(withId: "row-50-inner", in: list))), 50)
+        XCTAssertEqual(prepared, [97, 50])
+        XCTAssertEqual(Set(reads), [97, 50])
+    }
+
     func testRealizeRowResolvesOnlyBindingsNeededForTheActiveID() throws {
         let libraries = LoomLibraries([LoomLibrary(name: "probe", summary: "Row labels", functions: [
             LoomFunction("title", ["item"], kind: .pure, access: .public, summary: "Title")
