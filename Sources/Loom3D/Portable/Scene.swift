@@ -137,6 +137,7 @@ struct NodeState3D {
 public final class Node3D {
     public enum Kind: UInt8 { case mesh, voxels, light, group, panel, model, terrain, grass, particles, emitter, sprites }
     public enum LightKind: UInt8 { case directional, ambient, point }
+    enum Rest: UInt8 { case never, changed, placed, still }
 
     public weak var element: Element?
     fileprivate weak var owner: Scene3DModel?
@@ -285,7 +286,9 @@ public final class Node3D {
     var deformedMesh: MeshEntry?
     var physicsBroken = false
     var bodyType: P3BodyType = .dynamic
-    var driven = false
+    var driven = false { didSet { rest = .changed } }
+    var rest = Rest.changed
+    var canRest = false
     var follows = false
     var navmesh = false
     var poseDirty = false
@@ -635,6 +638,8 @@ public final class Scene3DModel {
 
     func apply(_ n: Node3D, _ v: Value, element e: Element, initial: Bool) {
         n.spec = v
+        n.rest = .changed
+        n.canRest = false
         guard case let .record(r) = v else {
             n.kind = .group
             if n.bodySpec != .null || n.jointSpec != .null {
@@ -988,6 +993,7 @@ public final class Scene3DModel {
         if n.kind != .particles { n.particles = nil }
         if n.kind != .emitter, n.emitter != nil { n.emitter = nil; n.emitterTexture = nil; emittersDirty = true }
         if n.materialSource != oldSource { materialSourcesDirty = true }
+        n.canRest = !n.moving && sway == nil && n.attachJoint.isEmpty && n.kind != .model && n.kind != .terrain && n.kind != .grass
     }
 
     func sync(_ root: Element) -> Bool {
@@ -1250,6 +1256,14 @@ public final class Scene3DModel {
             let count = active.count
             for i in 0..<count {
                 let n = active[i]
+                if n.rest == .placed || n.rest == .still {
+                    if n.parent < 0 || buf[n.parent].rest == .still {
+                        n.rest = .still
+                        if n.kind == .group { n.hasBounds = false }
+                        continue
+                    }
+                    n.rest = .placed
+                }
                 if n.tweenStart >= 0 {
                     let elapsed = time - n.tweenStart
                     let p = n.tweenDuration > 0 ? elapsed / n.tweenDuration : 1
@@ -1373,6 +1387,9 @@ public final class Scene3DModel {
                     n.instance = n.world
                     (n.lo, n.hi) = M3D.transformBounds(n.world, grass.lo, grass.hi)
                     n.hasBounds = true
+                }
+                if n.rest == .changed, n.tweenStart < 0 {
+                    n.rest = !hasCrossAttachments && n.canRest ? .placed : .never
                 }
             }
             if hasCrossAttachments {
@@ -1616,6 +1633,7 @@ public final class Scene3DModel {
     func propagateVisibility() {
         for n in nodes {
             n.shown = n.visible && (n.parent < 0 || n.parent >= nodes.count || nodes[n.parent].shown)
+            n.rest = .changed
         }
     }
 
