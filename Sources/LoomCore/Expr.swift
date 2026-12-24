@@ -219,6 +219,7 @@ public struct Expr: Hashable {
     var iterates = false
     private(set) var refinable = false
     private(set) var extendsLocal = false
+    private(set) var isShared = false
     public var code: [Instr]
     var exec: [Instr] = []
     private var depSet: SlotSet
@@ -407,6 +408,105 @@ public struct Expr: Hashable {
                 exprs[Int(f)].extendsLocal = extendsLocal(exprs[Int(f)].code)
             }
         }
+    }
+
+    private struct SharedWork {
+        var height = 0
+        var iterates = false
+    }
+
+    static func markShared(_ exprs: inout [Expr], actions: [Action], sources: [Source]) {
+        guard let first = exprs.indices.first(where: { exprs[$0].calls }) else { return }
+        var uses: [Int32: Int] = [:]
+        var bodies = Set<Int32>()
+        var callees = Set<Int32>()
+        for i in first..<exprs.count where exprs[i].calls {
+            for instruction in exprs[i].code {
+                if case let .apply(f, n) = instruction {
+                    callees.insert(f)
+                    if n == 0 { uses[f, default: 0] += 1 }
+                }
+                if case let .each(_, f, _) = instruction { bodies.insert(f) }
+            }
+        }
+        for body in bodies where exprs.indices.contains(Int(body)) {
+            for case let .apply(f, 0) in exprs[Int(body)].code { uses[f, default: 0] += 1 }
+        }
+        var known: [Int32: SharedWork?] = [:]
+        var candidates = Set<Int32>()
+        for (f, count) in uses where count > 1 && exprs.indices.contains(Int(f)) {
+            if let work = sharedWork(f, exprs, &known), work.iterates { candidates.insert(f) }
+        }
+        guard !candidates.isEmpty else { return }
+        var turns: [[Int32]] = []
+        for action in actions { collect(action.ops, &turns) }
+        let outside = callees.union(bodies).union(turns.joined()).union(sources.lazy.flatMap(\.args))
+        turns.append(exprs.indices.lazy.map(Int32.init).filter { !outside.contains($0) })
+        for turn in turns {
+            var counts: [Int32: Int] = [:], visited = Set<Int32>(), pending = turn
+            while let e = pending.popLast() {
+                guard exprs.indices.contains(Int(e)), exprs[Int(e)].calls, visited.insert(e).inserted else { continue }
+                for instruction in exprs[Int(e)].code {
+                    if case let .apply(f, n) = instruction {
+                        if n == 0, candidates.contains(f) { counts[f, default: 0] += bodies.contains(e) ? 2 : 1 }
+                        pending.append(f)
+                    }
+                    if case let .each(_, f, _) = instruction { pending.append(f) }
+                }
+            }
+            for (f, count) in counts where count > 1 { exprs[Int(f)].isShared = true }
+        }
+    }
+
+    private static func collect(_ ops: [ActionOp], _ turns: inout [[Int32]]) {
+        var read: [Int32] = []
+        func walk(_ ops: [ActionOp]) {
+            for op in ops {
+                switch op {
+                case let .set(_, e), let .append(_, e), let .remove(_, e), let .bind(e), let .setLocal(_, e), let .cancelTimer(e): read.append(e)
+                case let .emit(_, args), let .host(_, args): read += args
+                case let .setField(_, i, _, e), let .setIndex(_, i, e): read += [i, e]
+                case let .animate(_, inner): walk(inner)
+                case let .ifElse(c, then, otherwise):
+                    read.append(c)
+                    walk(then)
+                    walk(otherwise)
+                case let .timer(_, key, delay, _, inner):
+                    read.append(delay)
+                    if let key { read.append(key) }
+                    collect(inner, &turns)
+                case let .awaitHost(_, args, timeout, _, _, _, _): read += args + [timeout]
+                case let .awaitGroup(_, branches, timeout, _, _, _, _): read += branches.flatMap(\.args) + [timeout]
+                case .toggle, .jump: break
+                }
+            }
+        }
+        walk(ops)
+        turns.append(read)
+    }
+
+    private static func sharedWork(_ f: Int32, _ exprs: [Expr], _ known: inout [Int32: SharedWork?]) -> SharedWork? {
+        if let work = known[f] { return work }
+        known[f] = .some(nil)
+        guard exprs.indices.contains(Int(f)) else { return nil }
+        var work = SharedWork()
+        for instruction in exprs[Int(f)].code {
+            let callee: Int32
+            switch instruction {
+            case .host: return nil
+            case let .call(function, _) where !function.isRepeatable: return nil
+            case let .apply(g, _): callee = g
+            case let .each(_, g, _):
+                callee = g
+                work.iterates = true
+            default: continue
+            }
+            guard let inner = sharedWork(callee, exprs, &known), inner.height < VM.sharedHeight else { return nil }
+            work.height = Swift.max(work.height, inner.height + 1)
+            work.iterates = work.iterates || inner.iterates
+        }
+        known[f] = work
+        return work
     }
 
     static func extendsLocal(_ code: [Instr]) -> Bool {
@@ -629,6 +729,12 @@ public enum VM {
     public static let callDepthLimit = 32
     public static let tailDepthLimit = 96
     static let tailDepthUnit = 128
+    static let sharedHeight = 12
+
+    @inline(__always)
+    static func shares(at depth: Int) -> Bool {
+        depth % tailDepthUnit < callDepthLimit - sharedHeight - 1 && depth / tailDepthUnit < tailDepthLimit - sharedHeight - 1
+    }
     public static let stringLimit = 1 << 20
 
     public static func eval(_ expr: Expr, slots: [Value], locals: [Value], env: LoomEnvironment?, program: [Expr] = []) -> Value {
@@ -952,6 +1058,14 @@ public enum VM {
                     break
                 }
                 let callee = program[Int(f)]
+                let sharing = callee.isShared && n == 0 && shares(at: depth) ? env as? HostEnvironment : nil
+                let before = steps
+                if let result = sharing?.sharedResult(f) {
+                    steps += result.steps
+                    if steps > stepLimit { return .null }
+                    stack.append(result.value)
+                    break
+                }
                 let base = stack.count - n
                 stack.probe?.enter(f, base: base, count: n)
                 let r: Value
@@ -966,6 +1080,7 @@ public enum VM {
                 stack.trim(to: base)
                 steps += 1 + cost(r)
                 if steps > stepLimit { return .null }
+                sharing?.share(f, r, steps: steps - before)
                 stack.append(r)
             case let .each(op, f, frameBase):
                 let initial = op == .reduce ? (pop(&stack, bottom)) : .null

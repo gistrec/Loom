@@ -1556,7 +1556,10 @@ public final class LoomRuntime {
         guard !isPreparingLazyRowResource else { return }
         refreshing = true
         let saved = beginMarks()
+        hostEnvironment?.forgetShared()
+        let outerPass = beginSharing()
         update(root, changed: SlotSet(), localsChanged: false)
+        endSharing(outerPass)
         parkedLazyRows.removeAll()
         markEpoch = saved
         if !boundaries.isEmpty { handOffBoundaries() }
@@ -1685,6 +1688,7 @@ public final class LoomRuntime {
 
     private func noteChangedSlot(_ slot: Int) {
         actionEffects &+= 1
+        hostEnvironment?.forgetShared()
         var set = SlotSet()
         swap(&set, &changedSlots)
         set.insert(slot)
@@ -2888,7 +2892,9 @@ public final class LoomRuntime {
         if trust < .app { resetSlotLimits(reusing: projectionBatch) }
         resolveHost()
         meterEnter()
+        let outerPass = beginSharing()
         self.root = instantiate(document.root, scope: LocalScope.empty, parent: nil)
+        endSharing(outerPass)
         meterLeave()
         isBuildingInitialTree = false
         var fresh = UpdateResult()
@@ -4022,7 +4028,9 @@ public final class LoomRuntime {
             if trust < .app { beginRestrictedAction() }
         }
         var locals = locals
+        let outerPass = beginSharing()
         run(ops, locals: &locals)
+        endSharing(outerPass)
         if !outer { running = false }
     }
 
@@ -4054,6 +4062,19 @@ public final class LoomRuntime {
     @inline(__always)
     private func eval(_ e: Int32, _ locals: [Value]) -> Value {
         eval(e, ValueBuffer(locals))
+    }
+
+    private func beginSharing() -> Bool {
+        guard trust == .app, profiler == nil, let host = hostEnvironment else { return false }
+        let outer = host.shares
+        host.shares = true
+        return outer
+    }
+
+    private func endSharing(_ outer: Bool) {
+        guard !outer, let host = hostEnvironment else { return }
+        host.shares = false
+        host.forgetShared()
     }
 
     private func eval(_ e: Int32, _ locals: ValueBuffer) -> Value {
@@ -4384,6 +4405,7 @@ public final class LoomRuntime {
             guard actionCanProceed() else { break }
             actionEffects &+= 1
             body(values, LoomCall(origin: delegate, trust: trust, cancelAwaits: callCancelAwaits, send: callSend))
+            hostEnvironment?.forgetShared()
         case .animate, .ifElse, .bind, .awaitHost, .awaitGroup, .jump:
             break
         }
@@ -4799,8 +4821,10 @@ public final class LoomRuntime {
             let saved = beginMarks()
             let outerChanges = activeSlotChanges
             activeSlotChanges.formUnion(changed)
+            let outerPass = beginSharing()
             update(root, changed: changed, localsChanged: false)
             runSelectors(changed)
+            endSharing(outerPass)
             activeSlotChanges = outerChanges
             discardParkedLazyRows(reading: changed)
             if hasFlushListOps {
@@ -8316,9 +8340,25 @@ struct LocalRecordChange {
 
 final class HostEnvironment: LoomEnvironment, LoomSeedObserver {
     func seed(_ value: Int) { (inner as? LoomSeedObserver)?.seed(value) }
-    var inner: LoomEnvironment?
+    var inner: LoomEnvironment? { didSet { forgetShared() } }
     let pure: [(([Value]) -> Value)?]
     let regexPrograms = LoomRegex.ProgramCache()
+    var shares = false
+    private var shared: [(function: Int32, value: Value, steps: Int)] = []
+
+    @inline(__always)
+    func sharedResult(_ f: Int32) -> (value: Value, steps: Int)? {
+        for result in shared where result.function == f { return (result.value, result.steps) }
+        return nil
+    }
+
+    func share(_ f: Int32, _ value: Value, steps: Int) {
+        if shares { shared.append((f, value, steps)) }
+    }
+
+    func forgetShared() {
+        if !shared.isEmpty { shared.removeAll(keepingCapacity: true) }
+    }
 
     init(inner: LoomEnvironment?, pure: [(([Value]) -> Value)?]) {
         self.inner = inner

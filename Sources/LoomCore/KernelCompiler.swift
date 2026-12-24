@@ -1076,6 +1076,7 @@ struct KCompiler {
             }
             return hit.value
         }
+        let isShared = args.isEmpty && program[Int(f)].isShared && VM.shares(at: depth) && !looping && inPlaceSlot == nil && volatileSlots.isEmpty
         if inline.count < KCompiler.inlineDepth, !inline.contains(f), code.count < Kernel.codeLimit / 2 {
             let callee = program[Int(f)]
             var size = args.count
@@ -1094,8 +1095,24 @@ struct KCompiler {
             if mark >= 0 {
                 try emit(KI(op: .stMark, d: mark))
             }
-            let result = try run(callee.code, 0, callee.code.count, &env)
-            try charge(result)
+            let result: KV
+            if isShared {
+                usesEnvironment = true
+                let start = try newS(), shared = try newV(), get = code.count
+                try emit(KI(op: .sharedGet, d: shared, b: start, c: f))
+                pushScope()
+                let value = try run(callee.code, 0, callee.code.count, &env)
+                try charge(value)
+                let steps = Int32(cost - savedCost + 1)
+                try emit(KI(op: .sharedPut, d: shared, a: try toBox(value), b: start, c: f, e: steps))
+                popScope()
+                code[get].a = Int32(code.count)
+                code[get].e = steps
+                result = .v(shared)
+            } else {
+                result = try run(callee.code, 0, callee.code.count, &env)
+                try charge(result)
+            }
             if let key, impureOps == savedImpure {
                 let delta = try newS()
                 try emit(KI(op: .stDiff, d: delta, a: mark))
