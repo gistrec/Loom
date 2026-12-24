@@ -1076,7 +1076,8 @@ struct KCompiler {
             }
             return hit.value
         }
-        if inline.count < KCompiler.inlineDepth, !inline.contains(f), code.count < Kernel.codeLimit / 2 {
+        let isShared = args.isEmpty && program[Int(f)].isShared && VM.shares(at: depth) && !looping && inPlaceSlot == nil && volatileSlots.isEmpty
+        if !isShared, inline.count < KCompiler.inlineDepth, !inline.contains(f), code.count < Kernel.codeLimit / 2 {
             let callee = program[Int(f)]
             var size = args.count
             if case let .frame(s)? = callee.code.first { size = Swift.max(size, Int(s)) }
