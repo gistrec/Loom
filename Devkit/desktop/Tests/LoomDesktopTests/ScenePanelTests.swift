@@ -238,6 +238,29 @@ final class ScenePanelTests: XCTestCase {
         XCTAssertNotEqual(drawn, try shot(beside, links: ""))
     }
 
+    func testTheMouseDoesNotMoveTheFocusRingAndTheFrameOfAView() throws {
+        let views = "HStack(spacing: 0) { Rect().fill(\"#ff0000\").frame(width: 30, height: 40).onTap { }.accessibility(label: \"Go\"); Rect().fill(.clear).frame(width: 70, height: 40) }"
+        let screen = try open(scene(panel(views, ".rotation([0, 50, 0]).material(.unlit)"), camera: ".perspective(fov: 50, position: [0, 1, 4], target: [0, 0, 0])"))
+        screen.frame(size, scale: 1, time: 0)
+        screen.key("tab", modifiers: 0)
+        screen.frame(size, scale: 1, time: 1)
+        func frames() throws -> [CGRect] {
+            [try XCTUnwrap(screen.accessNodes().first { $0.label == "Go" }).frame, try XCTUnwrap(screen.focusRing).frame.insetBy(dx: 3, dy: 3)]
+        }
+        let still = try frames(), red = try (0..<200 * 200).filter { try pixel(screen, $0 % 200, $0 / 200)[0] > 127 }
+        let left = try XCTUnwrap(red.map { $0 % 200 }.min()), right = try XCTUnwrap(red.map { $0 % 200 }.max()) + 1
+        let top = try XCTUnwrap(red.map { $0 / 200 }.min()), bottom = try XCTUnwrap(red.map { $0 / 200 }.max()) + 1
+        for (x, y) in [(140.0, 60.0), (60, 140), (100, 100)] {
+            screen.move(CGPoint(x: x, y: y), held: false)
+            for (frame, before) in zip(try frames(), still) { XCTAssertEqual(frame, before, "\(x) \(y)") }
+        }
+        for (frame, name) in zip(still, ["frame", "ring"]) {
+            for (edge, drawn) in [(frame.minX, left), (frame.maxX, right), (frame.minY, top), (frame.maxY, bottom)] {
+                XCTAssertEqual(Double(edge), Double(drawn), accuracy: 1.5, name)
+            }
+        }
+    }
+
     func testALayersPanelIsNotDrawnAndTakesNoTap() throws {
         let screen = try open(scene("Panel3D(width: 2) { \(button) }.frame(width: 100, height: 100)"))
         screen.frame(size, scale: 1, time: 0)
