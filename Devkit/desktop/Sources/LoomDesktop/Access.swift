@@ -119,7 +119,7 @@ struct Access {
     var focus: Element?
     let texts: FieldTexts
     let strings: [String: String]
-    let place: (Element) -> Affine
+    let place: (Element) -> ElementPlace
     let embedded: (Element) -> Screen?
     private let parsed = Parsed()
 

@@ -31,12 +31,13 @@ extension Screen {
 
     var focusRing: KeyboardFocus.Ring? {
         guard let e = focused else { return nil }
-        let frame = window(e).bounds(CGRect(origin: .zero, size: e.frame.size))
+        let frame = place(of: e).bounds(CGRect(origin: .zero, size: e.frame.size))
+        guard !frame.isEmpty else { return nil }
         var ring = frame.insetBy(dx: -3, dy: -3), parent = e.parent
         let radius = max(4, min(Double(e.style.cornerRadius) + 3, Double(ring.height) / 2))
         while let x = parent {
             if x.kind.isScroll {
-                let port = window(x).bounds(CGRect(origin: .zero, size: x.frame.size))
+                let port = place(of: x).bounds(CGRect(origin: .zero, size: x.frame.size))
                 guard port.intersects(frame) else { return nil }
                 ring = ring.intersection(port.insetBy(dx: -3, dy: -3))
             }
@@ -58,7 +59,7 @@ extension Screen {
         case .activate:
             guard KeyboardFocus.presses(e) else { return true }
             let center = CGPoint(x: e.frame.width / 2, y: e.frame.height / 2)
-            activate(e, center, window(e).apply(center), 0, flipping: e.kind == .toggle ? e : nil)
+            activate(e, center, aim(at: center, of: e), 0, flipping: e.kind == .toggle ? e : nil)
         case let .adjust(direction):
             guard !e.style.disabled else { return true }
             let style = e.style

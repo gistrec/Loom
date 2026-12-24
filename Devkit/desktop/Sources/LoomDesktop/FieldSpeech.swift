@@ -42,7 +42,7 @@ extension Access {
     func fieldText(_ e: Element) -> FieldSpeech? {
         guard [.textField, .searchField, .tokenField].contains(e.kind), !Field.secret(e) else { return nil }
         let own = field?.element === e ? field : nil
-        return FieldLayout(e, type, field: own, texts: texts).speech(for: own, placed: place(e))
+        return FieldLayout(e, type, field: own, texts: texts).speech(for: own, placed: place(e).affine)
     }
 }
 

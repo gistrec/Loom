@@ -14,7 +14,7 @@ extension Screen {
 
     func reach(_ element: Element) -> LoomElementReach {
         LoomElementReach(element, in: CGRect(origin: .zero, size: size)) {
-            self.window($0).bounds(CGRect(origin: .zero, size: $0.frame.size))
+            self.place(of: $0).bounds(CGRect(origin: .zero, size: $0.frame.size))
         }
     }
 

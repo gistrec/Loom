@@ -200,7 +200,7 @@ final class Flights {
     }
 
     private func standIn(_ picture: FlightPicture, inside spot: LoomFlightArrival.Spot, of arrival: LoomFlightArrival, on screen: Screen, until: Double) {
-        func shown(_ e: Element) -> CGRect { screen.window(e).bounds(CGRect(origin: .zero, size: e.frame.size)) }
+        func shown(_ e: Element) -> CGRect { screen.place(of: e).bounds(CGRect(origin: .zero, size: e.frame.size)) }
         let placed = spot.frame.origin, origin = shown(spot.element).origin
         spot.element.forEachDescendant { child in
             guard child.kind == .image, screen.images.standsIn(for: child.style.image, Painter.pictureSize(child.frame.size, child.style.padding)),
@@ -280,7 +280,7 @@ extension Screen {
     var visibleRect: CGRect {
         let own = CGRect(origin: .zero, size: size)
         guard let (parent, host) = hosting else { return own }
-        let shown = LoomElementReach(host, in: parent.visibleRect) { parent.window($0).bounds(CGRect(origin: .zero, size: $0.frame.size)) }.visibleFrame
+        let shown = LoomElementReach(host, in: parent.visibleRect) { parent.place(of: $0).bounds(CGRect(origin: .zero, size: $0.frame.size)) }.visibleFrame
         guard !shown.isNull, let back = placement.inverse else { return .null }
         return own.intersection(back.bounds(parent.placement.bounds(shown)))
     }

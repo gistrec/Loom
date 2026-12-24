@@ -44,7 +44,7 @@ final class AsciiPass3D {
     private var atlas: AsciiMasks3D?
     private var fine: AsciiMasks3D?
     private var cells = AsciiCells3D()
-    private(set) var pixels: [UInt8] = []
+    var pixels: [UInt8] = []
     private(set) var width = 0
     private(set) var height = 0
 

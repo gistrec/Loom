@@ -797,7 +797,7 @@ private final class DesktopTestScreen: LoomTestScreen {
         if element.style.disabled || screen.isBusy(element) { return true }
         guard Screen.interactive(element) else { return false }
         let point = local ?? CGPoint(x: element.frame.width / 2, y: element.frame.height / 2)
-        screen.activate(element, point, screen.window(element).apply(point), 0)
+        screen.activate(element, point, screen.aim(at: point, of: element), 0)
         return true
     }
 
@@ -822,7 +822,7 @@ private final class DesktopTestScreen: LoomTestScreen {
     func openMenu(of element: Element, at local: CGPoint?) -> Bool {
         guard let target = sequence(first: element, next: { $0.parent }).first(where: Screen.opensMenu),
               let action = target.style.onMenu else { return false }
-        let point = screen.window(element).apply(local ?? CGPoint(x: element.frame.width / 2, y: element.frame.height / 2))
+        let point = screen.aim(at: local ?? CGPoint(x: element.frame.width / 2, y: element.frame.height / 2), of: element)
         screen.showMenu(target, action, screen.window(target).inverse?.apply(point) ?? .zero, point)
         return true
     }

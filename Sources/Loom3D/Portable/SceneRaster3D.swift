@@ -20,6 +20,12 @@ struct SceneView3D {
     var atmosphere = SceneAtmosphere3D()
     var ascii = false
     var frost: Float = 0, wetness: Float = 0
+
+    var clear: SIMD4<UInt8> {
+        let color = ScenePluginPolicy.premultipliedClearRGBA(packedBGRA: background)
+        func byte(_ part: Double) -> UInt8 { UInt8((part * 255).rounded()) }
+        return SIMD4(byte(color.r), byte(color.g), byte(color.b), ascii ? 255 : byte(color.a))
+    }
 }
 
 final class SceneRaster3D {
@@ -31,7 +37,7 @@ final class SceneRaster3D {
     private var frame = RasterFrame3D()
     private var lanes: [RasterLane3D] = []
     private let materials = RasterMaterials3D()
-    private(set) var pixels: [UInt8] = []
+    var pixels: [UInt8] = []
     private(set) var asciiDepth: [Float] = []
     private(set) var asciiInfo: [SIMD4<UInt8>] = []
     private(set) var asciiSets: [F4] = []
@@ -238,9 +244,7 @@ extension RasterFrame3D {
         let count = (height + RasterLane3D.bandHeight - 1) / RasterLane3D.bandHeight
         if bands.count != count { bands = Array(repeating: [], count: count) }
         for band in bands.indices { bands[band].removeAll(keepingCapacity: true) }
-        let background = ScenePluginPolicy.premultipliedClearRGBA(packedBGRA: view.background)
-        func byte(_ part: Double) -> UInt8 { UInt8((part * 255).rounded()) }
-        clear = SIMD4(byte(background.r), byte(background.g), byte(background.b), view.ascii ? 255 : byte(background.a))
+        clear = view.clear
         var light = RasterLight3D()
         if view.lighting.ambient != .zero || view.lighting.points > 0 { light.contacts = view.lighting.contacts }
         light.eye = F4(view.eye, 0)

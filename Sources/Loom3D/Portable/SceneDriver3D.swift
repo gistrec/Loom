@@ -446,15 +446,19 @@ public final class SceneDriver3D {
         }
         view.viewProj = cameraProjection(after: unseen, drawing: true)
         unseen = 0
-        let quads = panels?.quads(scene) ?? []
+        let quads = panels?.quads(scene) ?? [], layers = panelLayers()
         if let asciiConfig, let glyphMask {
             let pass = asciiPass ?? AsciiPass3D()
             let scale = min(Float(width) / Float(size.width), Float(height) / Float(size.height))
             guard pass.draw(scene, view, raster, config: asciiConfig, fogColor: fogColor,
                             width: width, height: height, scale: scale, mask: glyphMask, panels: quads) else { return false }
             asciiPass = pass
+            PanelLayer3D.draw(layers, background: .zero, into: &pass.pixels, width: width, height: height, points: size)
         } else {
-            guard raster.draw(scene, view, width: width, height: height, panels: quads, sprites: sprites, points: SIMD2(Float(size.width), Float(size.height))) else { return false }
+            var seen = view
+            if layers.contains(where: \.behind) { seen.background = 0 }
+            guard raster.draw(scene, seen, width: width, height: height, panels: quads, sprites: sprites, points: SIMD2(Float(size.width), Float(size.height))) else { return false }
+            PanelLayer3D.draw(layers, background: view.clear, into: &raster.pixels, width: width, height: height, points: size)
         }
         needsDraw = false
         drawMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6

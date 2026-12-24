@@ -83,8 +83,20 @@ final class ScenePanels: ElementBodies {
         pointer = screen.window(scene).inverse?.apply(point)
     }
 
+    func place(of element: Element) -> ElementPlace? {
+        guard let driver, let scene, let panel = panel(around: element) else { return nil }
+        let window = screen.window(scene), own = element === panel ? Affine() : screen.place(screen.painter.pose(element), of: element, in: panel)
+        let middle = own.apply(CGPoint(x: element.frame.width / 2, y: element.frame.height / 2))
+        guard let projection = driver.panelProjection(of: panel), let tangent = projection.tangent(at: middle) else {
+            return ElementPlace(affine: .scale(0, 0), project: { _ in nil })
+        }
+        return ElementPlace(affine: own.then(Affine(tangent)).then(window), project: { projection.project(own.apply($0)).map { window.apply($0.point) } })
+    }
+
+    private func panel(around element: Element) -> Element? { sequence(first: element, next: \.parent).first { $0.style.panel3d != .null } }
+
     func letsPointerThrough(_ element: Element) -> Bool {
-        guard let driver, let panel = sequence(first: element, next: \.parent).first(where: { $0.style.panel3d != .null }) else { return false }
+        guard let driver, let panel = panel(around: element) else { return false }
         return driver.letsPointerThrough(panel)
     }
 
@@ -94,7 +106,7 @@ final class ScenePanels: ElementBodies {
         guard let projection = driver?.panelProjection(of: element) else { return nil }
         let middle = CGPoint(x: element.frame.width / 2, y: element.frame.height / 2)
         guard let tangent = pointer.flatMap(projection.unproject).flatMap(projection.tangent) ?? projection.tangent(at: middle) else { return nil }
-        return BodyPlacement(pose: Affine(a: tangent.a, b: tangent.b, c: tangent.c, d: tangent.d, tx: tangent.tx, ty: tangent.ty))
+        return BodyPlacement(pose: Affine(tangent))
     }
 
     func hides(_ element: Element) -> Bool { bodies?.hides(element) ?? false }
@@ -106,5 +118,9 @@ final class ScenePanels: ElementBodies {
     func softBody(of element: Element) -> SoftBody? { bodies?.softBody(of: element) }
 
     func camera(of container: Element) -> Affine? { bodies?.camera(of: container) }
+}
+
+private extension Affine {
+    init(_ t: PanelProjection3D.Tangent) { self.init(a: t.a, b: t.b, c: t.c, d: t.d, tx: t.tx, ty: t.ty) }
 }
 #endif

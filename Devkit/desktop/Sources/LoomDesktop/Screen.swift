@@ -2277,7 +2277,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             guard let caret = caret(field.session, field.edit.caret..<field.edit.caret), let p = placement.inverse?.apply(CGPoint(x: caret.minX, y: caret.maxY)) else { return }
             return editMenu(e, p, placing: false)
         }
-        let p = window(e).apply(CGPoint(x: e.frame.width / 2, y: e.frame.height / 2))
+        let p = aim(at: CGPoint(x: e.frame.width / 2, y: e.frame.height / 2), of: e)
         guard let owner = Self.chain(e).first(where: Self.opensMenu), let action = owner.style.onMenu, !isBusy(owner), !yields(owner, at: p),
               let local = window(owner).inverse?.apply(p) else { return }
         showMenu(owner, action, local, p)
@@ -2697,10 +2697,26 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     func surroundings(of e: Element) -> Affine { place(Affine(), of: e) }
 
-    private func place(_ own: Affine, of e: Element) -> Affine {
+    func place(of e: Element) -> ElementPlace {
+        #if os(Linux) || os(Windows)
+        if let place = scenes?.panels?.place(of: e) { return place }
+        #endif
+        return ElementPlace(affine: window(e))
+    }
+
+    func aim(at local: CGPoint, of e: Element) -> CGPoint {
+        let point = place(of: e).apply(local)
+        #if os(Linux) || os(Windows)
+        scenes?.panels?.aim(at: point)
+        #endif
+        return point
+    }
+
+    func place(_ own: Affine, of e: Element, in container: Element? = nil) -> Affine {
         var pose = own, child = e
         while let x = child.parent {
             pose = pose.pinned(child, in: x).inside(x, painter.bodies)
+            if x === container { break }
             if !x.kind.isTransparent { pose = pose.then(painter.pose(x)) }
             child = x
         }
@@ -3381,16 +3397,16 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func caret(_ session: UInt32, _ range: Range<Int>) -> CGRect? {
         if let owner = owner(session), owner !== self { return owner.caret(session, range) }
         guard let field = painter.field, field.session == session, let e = field.element else { return nil }
-        if KeyEntry.holds(e) { return window(e).then(placement).bounds(CGRect(origin: .zero, size: e.frame.size)) }
+        if KeyEntry.holds(e) { return place(of: e).then(placement).bounds(CGRect(origin: .zero, size: e.frame.size)) }
         if e.kind == .codeField {
             let entry = painter.digits(e).entry
-            return window(e).then(placement).bounds(LoomCodeCells(count: entry.digits.count, in: e.frame.size).frame(entry.cell(at: range.lowerBound)))
+            return place(of: e).then(placement).bounds(LoomCodeCells(count: entry.digits.count, in: e.frame.size).frame(entry.cell(at: range.lowerBound)))
         }
         let layout = FieldLayout(e, type, field: field, texts: painter.texts), area = layout.area
         var rect = layout.caret(range.lowerBound)
         if !range.isEmpty, let first = layout.rects(range).first { rect = first }
         let left = min(max(rect.minX, area.minX), area.maxX), top = min(max(rect.minY, area.minY), area.maxY)
-        return window(e).then(placement).bounds(CGRect(x: left, y: top, width: max(0, min(rect.maxX, area.maxX) - left), height: max(0, min(rect.maxY, area.maxY) - top)))
+        return place(of: e).then(placement).bounds(CGRect(x: left, y: top, width: max(0, min(rect.maxX, area.maxX) - left), height: max(0, min(rect.maxY, area.maxY) - top)))
     }
 
     func index(_ session: UInt32, _ p: CGPoint) -> Int? {
@@ -3833,7 +3849,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func accessNodes() -> [Access.Node] {
         if let screen = menuScreen, let nodes = screen.painter.hostMenu?.accessNodes(for: screen) ?? screen.painter.menu?.accessNodes(for: screen) { return nodes }
         let current = focused ?? painter.field?.element ?? painter.timeEntry?.element
-        var nodes = Access(screen: self, type: type, field: painter.field, timeEntry: painter.timeEntry, focus: current, texts: painter.texts, strings: environment.strings, place: { self.window($0).then(self.placement) },
+        var nodes = Access(screen: self, type: type, field: painter.field, timeEntry: painter.timeEntry, focus: current, texts: painter.texts, strings: environment.strings, place: { self.place(of: $0).then(self.placement) },
                            embedded: { $0.kind == .media ? self.nested[Painter.source($0)].flatMap { $0.isAccessibilityHidden ? nil : $0 } : nil }).nodes(runtime.root)
         if !nodes.contains(where: \.focused), let current {
             for e in sequence(first: current, next: \.parent) {
@@ -3895,12 +3911,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
                 menuPoint = middle
                 return pick(e, Int(node.part))
             }
-            activate(e, window(e).inverse?.apply(middle) ?? .zero, middle, 0, flipping: e.kind == .toggle ? e : nil)
+            let local = CGPoint(x: e.frame.width / 2, y: e.frame.height / 2)
+            activate(e, local, aim(at: local, of: e), 0, flipping: e.kind == .toggle ? e : nil)
         case .menu:
             guard let menu = s.onMenu,
                   let area = e.kind == .segments ? segmentFrames(of: e).dropFirst(Int(node.part)).first : CGRect(origin: .zero, size: e.frame.size) else { return }
             let local = CGPoint(x: area.midX, y: area.midY)
-            showMenu(e, menu, local, window(e).apply(local))
+            showMenu(e, menu, local, aim(at: local, of: e))
         case .increment, .decrement:
             let up = action == .increment
             if let adjust = s.onAccessibilityAdjust { return runtime.perform(action: adjust, on: e, arguments: [.bool(up)], directInput: true) }

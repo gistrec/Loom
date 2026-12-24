@@ -11,7 +11,7 @@ extension Screen {
             pressed: painter.pressed,
             hovered: painter.hovered,
             drawnFrameInRoot: { element in
-                self.window(element).bounds(CGRect(origin: .zero, size: element.frame.size))
+                self.place(of: element).bounds(CGRect(origin: .zero, size: element.frame.size))
             },
             isInteractive: { Screen.interactive($0) },
             inspectionColor: { ref in

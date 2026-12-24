@@ -21,7 +21,7 @@ public struct PanelProjection3D {
 
     private func image(_ point: CGPoint) -> SIMD4<Double> { across * Double(point.x) + down * Double(point.y) + origin }
 
-    func project(_ point: CGPoint) -> (point: CGPoint, weight: Double)? {
+    public func project(_ point: CGPoint) -> (point: CGPoint, weight: Double)? {
         let image = image(point)
         guard image.w > 1e-6 else { return nil }
         return (CGPoint(x: image.x / image.w, y: image.y / image.w), image.w)
@@ -34,6 +34,18 @@ public struct PanelProjection3D {
         guard abs(area) > 1e-12 else { return nil }
         let found = CGPoint(x: (e * d - b * f) / area, y: (a * f - e * c) / area)
         return found.x.isFinite && found.y.isFinite && image(found).w > 1e-6 ? found : nil
+    }
+
+    func edges(_ size: CGSize, scale: SIMD2<Double>) -> (x: SIMD4<Double>, y: SIMD4<Double>, start: SIMD4<Double>)? {
+        func shown(_ v: SIMD4<Double>) -> SIMD3<Double> { SIMD3(v.x * scale.x, v.y * scale.y, v.w) }
+        func cross(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> SIMD3<Double> {
+            SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        }
+        let a = shown(across), b = shown(down), o = shown(origin), normal = cross(a, b), turn = (normal * o).sum()
+        guard turn.isFinite, abs(turn) > 1e-12 else { return nil }
+        let x = cross(b, o) / turn, y = cross(o, a) / turn, w = normal / turn
+        let right = w * Double(size.width) - x, bottom = w * Double(size.height) - y
+        return (SIMD4(x.x, right.x, y.x, bottom.x), SIMD4(x.y, right.y, y.y, bottom.y), SIMD4(x.z, right.z, y.z, bottom.z))
     }
 
     func depth(at point: CGPoint) -> Double {

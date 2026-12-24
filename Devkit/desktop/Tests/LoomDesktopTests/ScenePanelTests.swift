@@ -238,12 +238,199 @@ final class ScenePanelTests: XCTestCase {
         XCTAssertNotEqual(drawn, try shot(beside, links: ""))
     }
 
-    func testALayersPanelIsNotDrawnAndTakesNoTap() throws {
-        let screen = try open(scene("Panel3D(width: 2) { \(button) }.frame(width: 100, height: 100)"))
+    private func layers(_ views: String, _ look: String = "", _ arguments: String = "") -> String {
+        "Panel3D(width: 2\(arguments)) { \(views) }.frame(width: 100, height: 100)\(look)"
+    }
+
+    private let go = "HStack(spacing: 0) { Rect().fill(\"#ff0000\").frame(width: 30, height: 40).onTap { emit(\"tap\", round(x), round(y)) }.accessibility(label: \"Go\"); Rect().fill(.clear).frame(width: 70, height: 40) }"
+
+    private func frames(_ screen: Screen) throws -> [CGRect] {
+        [try XCTUnwrap(screen.accessNodes().first { $0.label == "Go" }).frame, try XCTUnwrap(screen.focusRing).frame.insetBy(dx: 3, dy: 3)]
+    }
+
+    private func assert(_ frame: CGRect, _ expected: CGRect, accuracy: Double = 0.01, _ message: String = "", line: UInt = #line) {
+        for (edge, wanted) in [(frame.minX, expected.minX), (frame.maxX, expected.maxX), (frame.minY, expected.minY), (frame.maxY, expected.maxY)] {
+            XCTAssertEqual(Double(edge), Double(wanted), accuracy: accuracy, "\(message) \(frame)", line: line)
+        }
+    }
+
+    func testTheMouseDoesNotMoveTheFocusRingAndTheFrameOfAView() throws {
+        for panel in [panel(go, ".rotation([0, 50, 0]).material(.unlit)"), layers(go, ".rotation([0, 50, 0])")] {
+            let screen = try open(scene(panel, camera: ".perspective(fov: 50, position: [0, 1, 4], target: [0, 0, 0])"))
+            screen.frame(size, scale: 1, time: 0)
+            screen.key("tab", modifiers: 0)
+            screen.frame(size, scale: 1, time: 1)
+            let still = try frames(screen)
+            for (x, y) in [(140.0, 60.0), (60, 140), (100, 100)] {
+                screen.move(CGPoint(x: x, y: y), held: false)
+                for (frame, before) in zip(try frames(screen), still) { XCTAssertEqual(frame, before, "\(x) \(y)") }
+            }
+            let red = try (0..<200 * 200).filter { try pixel(screen, $0 % 200, $0 / 200)[0] > 127 }
+            let xs = red.map { Double($0 % 200) }, ys = red.map { Double($0 / 200) }
+            let left = try XCTUnwrap(xs.min()), right = try XCTUnwrap(xs.max()) + 1, top = try XCTUnwrap(ys.min()), bottom = try XCTUnwrap(ys.max()) + 1
+            for frame in still { assert(frame, CGRect(x: left, y: top, width: right - left, height: bottom - top), accuracy: 1.5) }
+        }
+    }
+
+    func testAScreenReaderFindsAndPressesAViewOfALayersPanelWhereItIsDrawn() throws {
+        let screen = try open(scene(layers(go, ".rotation([0, 60, 0])")))
         screen.frame(size, scale: 1, time: 0)
-        click(screen, CGPoint(x: 100, y: 100))
-        XCTAssertEqual(events, [])
-        XCTAssertEqual(try pixel(screen, 100, 100), [0, 0, 0, 255])
+        let node = try XCTUnwrap(screen.accessNodes().first { $0.label == "Go" })
+        assert(node.frame, CGRect(x: 75, y: 80, width: 15, height: 40))
+        screen.perform(node, .press, value: .nan, text: "")
+        XCTAssertEqual(events, ["tap 15 20"])
+    }
+
+    func testTheFocusRingIsAroundTheViewOfALayersPanel() throws {
+        let screen = try open(scene(layers(go, ".rotation([0, 60, 0])")))
+        screen.frame(size, scale: 1, time: 0)
+        screen.key("tab", modifiers: 0)
+        assert(try XCTUnwrap(screen.focusRing).frame, CGRect(x: 72, y: 77, width: 21, height: 46))
+    }
+
+    private let field = "TextField(\"Name\", text: $name).frame(width: 100, height: 40)"
+
+    private func caret(_ screen: Screen, _ at: Int) throws -> CGRect {
+        try XCTUnwrap(screen.caret(try XCTUnwrap(screen.painter.field).session, at..<at))
+    }
+
+    func testTheCaretIsInTheFieldOfALayersPanel() throws {
+        prepareDesktopText()
+        let screen = try open("state name = \"Ann\"\n" + scene(layers(field, ".rotation([0, 60, 0])")))
+        screen.frame(size, scale: 1, time: 0)
+        screen.key("tab", modifiers: 0)
+        screen.frame(size, scale: 1, time: 1)
+        let first = try caret(screen, 0), last = try caret(screen, 3)
+        XCTAssertLessThan(first.minX, last.minX)
+        for rect in [first, last] { XCTAssertTrue(CGRect(x: 75, y: 80, width: 50, height: 40).contains(rect), "\(rect)") }
+    }
+
+    func testTheMouseDoesNotMoveTheCaret() throws {
+        prepareDesktopText()
+        for panel in [panel(field, ".rotation([0, 50, 0])"), layers(field, ".rotation([0, 50, 0])")] {
+            let screen = try open("state name = \"Ann\"\n" + scene(panel, camera: ".perspective(fov: 50, position: [0, 1, 4], target: [0, 0, 0])"))
+            screen.frame(size, scale: 1, time: 0)
+            screen.key("tab", modifiers: 0)
+            screen.frame(size, scale: 1, time: 1)
+            let still = try caret(screen, 3)
+            for (x, y) in [(140.0, 60.0), (60, 140)] {
+                screen.move(CGPoint(x: x, y: y), held: false)
+                XCTAssertEqual(try caret(screen, 3), still)
+            }
+        }
+    }
+
+    func testAFieldInALayersPanelTakesAClickAndText() throws {
+        prepareDesktopText()
+        let screen = try open("state name = \"\"\n" + scene(layers(field, ".rotation([0, 60, 0])")))
+        screen.frame(size, scale: 1, time: 0)
+        click(screen, CGPoint(x: 70, y: 100))
+        XCTAssertNil(screen.painter.field)
+        click(screen, CGPoint(x: 80, y: 100))
+        XCTAssertNotNil(screen.painter.field)
+        screen.type("Ann")
+        XCTAssertEqual(screen.runtime.value(of: "name")?.asString, "Ann")
+    }
+
+    func testALayersPanelIsDrawnAndTakesTaps() throws {
+        let screen = try open(scene(layers(button)))
+        screen.frame(size, scale: 1, time: 0)
+        for (x, y, hit) in [(100.0, 100.0, true), (81, 81, true), (75, 100, false), (100, 125, false)] {
+            events = []
+            click(screen, CGPoint(x: x, y: y))
+            XCTAssertEqual(events, hit ? ["tap \(Int(x) - 80) \(Int(y) - 80)"] : [])
+            XCTAssertEqual(try pixel(screen, Int(x), Int(y)), hit ? [255, 0, 0, 255] : [0, 0, 0, 255])
+        }
+    }
+
+    func testADragAndTheWheelReachTheViewsOfALayersPanel() throws {
+        let slider = try open("state value = 0.0\n" + scene(layers("Slider(value: $value, min: 0, max: 1).frame(width: 100, height: 40)", ".rotation([0, 60, 0])")))
+        slider.frame(size, scale: 1, time: 0)
+        slider.down(CGPoint(x: 85, y: 100), button: 0, clicks: 1, modifiers: 0)
+        slider.move(CGPoint(x: 100, y: 100), held: true)
+        XCTAssertEqual(try XCTUnwrap(slider.runtime.value(of: "value")?.asDouble), 0.5, accuracy: 0.02)
+        slider.up(CGPoint(x: 100, y: 100), button: 0, clicks: 1, modifiers: 0)
+
+        let list = try open(scene(layers("ScrollView { VStack(spacing: 0) { Rect().fill(\"#ff0000\").frame(width: 100, height: 100); Rect().fill(\"#00ff00\").frame(width: 100, height: 100) } }.frame(width: 100, height: 100)")))
+        list.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(try pixel(list, 90, 100), [255, 0, 0, 255])
+        list.scroll(CGPoint(x: 20, y: 100), dx: 0, dy: -100, precise: true)
+        list.frame(size, scale: 1, time: 1)
+        XCTAssertEqual(try pixel(list, 90, 100), [255, 0, 0, 255])
+        list.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: -100, precise: true)
+        list.frame(size, scale: 1, time: 2)
+        XCTAssertEqual(try pixel(list, 90, 100), [0, 255, 0, 255])
+    }
+
+    func testTheMouseLightsUpAViewOfALayersPanelAndAtRestNothingIsDrawn() throws {
+        let screen = try open(scene(layers("Rect().fill(\"#ff0000\").hoverColor(\"#00ff00\").frame(width: 40, height: 40)")))
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(try pixel(screen, 100, 100), [255, 0, 0, 255])
+        screen.move(CGPoint(x: 100, y: 100), held: false)
+        XCTAssertTrue(screen.awaitsFrame)
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertEqual(try pixel(screen, 100, 100), [0, 255, 0, 255])
+        screen.move(CGPoint(x: 105, y: 100), held: false)
+        XCTAssertFalse(screen.awaitsFrame)
+        XCTAssertNil(screen.clock.next)
+        XCTAssertEqual(screen.scenes?.isRunning, false)
+        for time in 2...4 { screen.frame(size, scale: 1, time: Double(time)) }
+        XCTAssertEqual(try drawings(screen), 2)
+    }
+
+    func testDepthPutsALayersPanelOverOrUnderTheScene() throws {
+        let red: [UInt8] = [255, 0, 0, 255], green: [UInt8] = [0, 255, 0, 255], tap = ["tap 50 50"]
+        for (depth, z, middle, expected) in [("", 1, green, []), ("", -1, red, tap), (", depth: .front", 1, red, tap), (", depth: .back", -1, green, [])] {
+            events = []
+            let box = "Mesh(.box).size([1, 1, 0.2]).position([0, 0, \(z)]).material(.unlit(\"#00ff00\")); "
+            let screen = try open(scene(box + layers("Rect().fill(\"#ff0000\").onTap { emit(\"tap\", round(x), round(y)) }", "", depth)))
+            screen.frame(size, scale: 1, time: 0)
+            XCTAssertEqual(try pixel(screen, 100, 100), middle, "\(depth) \(z)")
+            XCTAssertEqual(try pixel(screen, 60, 60), red, "\(depth) \(z)")
+            XCTAssertEqual(try pixel(screen, 20, 20), [0, 0, 0, 255], "\(depth) \(z)")
+            click(screen, CGPoint(x: 100, y: 100))
+            XCTAssertEqual(events, expected, "\(depth) \(z)")
+        }
+    }
+
+    func testTheNearestLayersPanelIsOnTopAndOverEveryTexturePanel() throws {
+        let cover = "Rect().fill(\"#0000ff\")", white = "Rect().fill(\"#ffffff\")"
+        for (z, color, expected) in [(1, [0, 0, 255, 255] as [UInt8], []), (-1, [255, 0, 0, 255], ["tap 20 20"])] {
+            events = []
+            let screen = try open(scene([layers(cover, ".position([0, 0, \(z)])"), layers(button), panel(white, ".position([0, 0, 2]).material(.unlit)")].joined(separator: "; ")))
+            screen.frame(size, scale: 1, time: 0)
+            click(screen, CGPoint(x: 100, y: 100))
+            XCTAssertEqual(try pixel(screen, 100, 100), color)
+            XCTAssertEqual(events, expected)
+        }
+    }
+
+    func testALayersPanelWithACornerBehindTheCameraIsHidden() throws {
+        for (turn, isShown) in [(0, true), (70, false)] {
+            events = []
+            let views = "Rect().fill(\"#ff0000\").onTap { emit(\"tap\") }.accessibility(label: \"Go\")"
+            let screen = try open(scene(layers(views, ".rotation([0, \(turn), 0])"), camera: ".perspective(fov: 50, position: [0, 0, 0.9], target: [0, 0, 0])"))
+            screen.frame(size, scale: 1, time: 0)
+            screen.key("tab", modifiers: 0)
+            click(screen, CGPoint(x: 100, y: 100))
+            XCTAssertEqual(events, isShown ? ["tap"] : [])
+            XCTAssertEqual(try pixel(screen, 100, 100), isShown ? [255, 0, 0, 255] : [0, 0, 0, 255])
+            screen.key("tab", modifiers: 0)
+            XCTAssertEqual(screen.focusRing != nil, isShown)
+            XCTAssertEqual(try XCTUnwrap(screen.accessNodes().first { $0.label == "Go" }).frame.isEmpty, !isShown)
+        }
+    }
+
+    func testALayersPanelKeepsItsLookInAsciiAndLinearScenes() throws {
+        prepareDesktopText()
+        for (arguments, look) in [(", linear: true", ""), ("", ".ascii(true, cell: [10, 10], ramp: \"#\")")] {
+            events = []
+            let screen = try open("Scene3D(camera: .ortho(size: 4, position: [0, 0, 10], target: [0, 0, 0]), background: \"#000000\"\(arguments)) { \(layers(button)) }\(look).frame(width: 200, height: 200)")
+            screen.frame(size, scale: 1, time: 0)
+            click(screen, CGPoint(x: 100, y: 100))
+            XCTAssertEqual(events, ["tap 20 20"], look)
+            for (x, y) in [(82, 82), (100, 100), (117, 117)] { XCTAssertEqual(try pixel(screen, x, y), [255, 0, 0, 255], look) }
+        }
     }
 }
 #endif
