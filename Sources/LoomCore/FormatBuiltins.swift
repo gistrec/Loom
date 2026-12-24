@@ -358,27 +358,25 @@ public enum LoomLocaleFormatters {
         return (found.decimal, found.grouping)
     }
 
+    private static let partsShape = LoomShape.builder(["year", "month", "day", "hour", "minute", "second", "weekday", "dayOfYear", "tzOffset"])
+
     static func parts(of date: Date, timeZone: TimeZone) -> Value {
+        let offset = timeZone.secondsFromGMT(for: date)
+        let time = LocalTime(date, offset: offset) ?? LocalTime(date, calendar: gregorian(in: timeZone))
+        return partsShape.make([
+            .int(time.year), .int(time.month), .int(time.day), .int(time.hour), .int(time.minute), .int(time.second),
+            .int(time.weekday), .int(time.dayOfYear), .int(offset),
+        ])
+    }
+
+    private static func gregorian(in timeZone: TimeZone) -> Calendar {
         lock.lock()
-        let calendar = cached(&calendars, timeZone) {
+        defer { lock.unlock() }
+        return cached(&calendars, timeZone) {
             var made = Calendar(identifier: .gregorian)
             made.timeZone = timeZone
             return made
         }
-        lock.unlock()
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second, .weekday], from: date)
-        let dayOfYear = calendar.ordinality(of: .day, in: .year, for: date) ?? 1
-        return .record([
-            "year": .int(c.year ?? 1970),
-            "month": .int(c.month ?? 1),
-            "day": .int(c.day ?? 1),
-            "hour": .int(c.hour ?? 0),
-            "minute": .int(c.minute ?? 0),
-            "second": .int(c.second ?? 0),
-            "weekday": .int(c.weekday ?? 1),
-            "dayOfYear": .int(dayOfYear),
-            "tzOffset": .int(timeZone.secondsFromGMT(for: date)),
-        ])
     }
 
     static let unitsDigitLimit = 80
@@ -437,7 +435,7 @@ public enum LoomLocaleFormatters {
 
 extension VM {
     static func formatBuiltin(_ fn: Builtin, _ args: ValueBuffer, _ env: LoomEnvironment?) -> Value {
-        let environmentLocale = env?.loomLocale ?? LoomEnvironmentDefaults.locale
+        var environmentLocale: Locale { env?.loomLocale ?? LoomEnvironmentDefaults.locale }
         let environmentZone = env?.loomTimeZone ?? LoomEnvironmentDefaults.timeZone
         func argument(_ index: Int) -> Value? { index < args.count ? args[index] : nil }
         switch fn {
