@@ -224,7 +224,15 @@ public enum LoomCompiler {
         if let localizationReferences { localizationReferences(LoomSourceIndex.scan(tokens).strings) }
         var document: Document
         do {
-            document = try gen.run(sourceIsModule: sourceIsModule)
+            let unused = gen
+            do {
+                document = try gen.run(sourceIsModule: sourceIsModule)
+            } catch where gen.hasBoundArguments {
+                gen = unused
+                gen.recorder = SymbolRecorder()
+                gen.bindsArguments = false
+                document = try gen.run(sourceIsModule: sourceIsModule)
+            }
         } catch let error as CompileError where error.isViewlessModule {
             if let warnings { (lexer.warnings + parser.warnings).forEach(warnings) }
             throw error
@@ -276,6 +284,7 @@ final class Scope {
     var localTypes: [String: LoomType] = [:]
     var params: [String: (ExprAST, Scope)] = [:]
     var emittedParams: [String: EmittedParam] = [:]
+    var boundArguments: [String: Int32] = [:]
     var keptInstructions = 0
     var componentSlots: ComponentSlots?
     var componentCall: (name: String, loc: Location, module: Int)?
@@ -403,6 +412,7 @@ struct EmittedParam {
     let code: [Instr]
     let start: Int
     let unrolled: Bool
+    let readsBoundArguments: Bool
     let depth: Int
 }
 
@@ -451,6 +461,11 @@ struct Codegen {
     var asyncTempCounter = 0
     var loweredExpressions: [String: ExprAST] = [:]
     var foldable: [Int32: Bool] = [:]
+    var functionSteps: [Int32: Int?] = [:]
+    var readsOfComponents: [SourcePlace: ComponentReads] = [:]
+    var bindsArguments = true
+    var hasBoundArguments = false
+    var readsBoundArguments = true
     private var jsonSchemas: [String: Value] = [:]
     var resources: ((String) -> String?)?
     var vectors: [LoomVector] = []
@@ -1591,8 +1606,10 @@ struct Codegen {
         }
         if module == 0 { inner.caller = scope }
         guard positionalIndex == positional.count else { throw error("too many arguments for \(comp.name)", positional[positionalIndex].loc ?? loc) }
+        let bound = try boundArguments(of: comp, module: module, in: inner, hasModifiers: !modifiers.isEmpty)
         if let children { inner.componentSlots = try ComponentSlots(children, scope: scope, loc: loc) }
         var out = try views(comp.body, inner)
+        if !bound.isEmpty, !out.isEmpty { out = [add(Node(kind: .bind, props: bound, children: out, locals: UInt8(clamping: scope.localCount)))] }
         if let slots = inner.componentSlots, let name = slots.unused.sorted().first(where: { unrolling == 0 || !Codegen.declaresSlot($0, in: comp.body) }) {
             throw error("unknown slot \(name) for \(comp.name)", slots.bindings[name]?.loc ?? loc)
         }
@@ -3086,6 +3103,10 @@ struct Codegen {
     }
 
     private mutating func emitParameter(_ name: String, _ expression: ExprAST, _ origin: Scope, _ owner: Scope, _ code: inout [Instr]) throws {
+        if readsBoundArguments, let local = owner.boundArguments[name] {
+            code.append(.local(local))
+            return
+        }
         let isReused: Bool
         switch expression {
         case .literal, .enumCase, .ident, .binding: isReused = false
@@ -3094,7 +3115,7 @@ struct Codegen {
         guard isReused else { return try emit(expression, origin, &code) }
         let start = code.count
         let known = owner.emittedParams[name]
-        if let known, known.unrolled == (unrolling > 0), known.depth >= expansionDepth, start + known.code.count <= 4096 {
+        if let known, known.unrolled == (unrolling > 0), known.readsBoundArguments == readsBoundArguments, known.depth >= expansionDepth, start + known.code.count <= 4096 {
             let offset = Int32(start - known.start)
             for instruction in known.code { code.append(instruction.movingJumps(by: offset)) }
             return
@@ -3104,7 +3125,7 @@ struct Codegen {
         let keptInstructions = owner.keptInstructions - (known?.code.count ?? 0) + code.count - start
         guard exprs.count == expressionCount, keptInstructions <= 4096 else { return }
         owner.keptInstructions = keptInstructions
-        owner.emittedParams[name] = EmittedParam(code: Self.copy(code[start...]), start: start, unrolled: unrolling > 0, depth: expansionDepth)
+        owner.emittedParams[name] = EmittedParam(code: Self.copy(code[start...]), start: start, unrolled: unrolling > 0, readsBoundArguments: readsBoundArguments, depth: expansionDepth)
     }
 
     private mutating func emitBinding(_ name: String, _ l: Location, _ scope: Scope, _ code: inout [Instr]) throws {
@@ -3584,6 +3605,9 @@ struct Codegen {
     }
 
     mutating func action(_ stmts: [StmtAST], _ scope: Scope, exclusive: Bool = false) throws -> Int32 {
+        let outer = readsBoundArguments
+        readsBoundArguments = false
+        defer { readsBoundArguments = outer }
         if exclusive || needsCPS(stmts) {
             return try compileAsyncAction(stmts, scope, exclusive: exclusive)
         }
