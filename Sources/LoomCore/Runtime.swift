@@ -3807,7 +3807,8 @@ public final class LoomRuntime {
                     }
                 }
             case let .each(_, f, base):
-                if depth < 8 && Int(f) < exprs.count && (localPatchLocal < Int(base) || !localPatchWhole.isEmpty) {
+                if depth >= 8 { return true }
+                if Int(f) < exprs.count && (localPatchLocal < Int(base) || !localPatchWhole.isEmpty) {
                     if codeMatchesLocalPatch(exprs[Int(f)].code, depth: depth + 1) { return true }
                 }
             default:
