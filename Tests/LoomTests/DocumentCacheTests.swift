@@ -136,6 +136,77 @@ final class DocumentCacheTests: XCTestCase {
         }
     }
 
+    private static let guessed = """
+    state items = []
+    state k = 1
+    Text(str(sum(map(items, x => x.v * k))))
+    """
+
+    private static let numbers: [String: Value] = ["items": .list([["v": 1], ["v": 2]])]
+    private static let texts: [String: Value] = ["items": .list([["v": "1"], ["v": "2"]])]
+
+    private func texts(_ runtime: LoomRuntime, updates: Int) -> [String] {
+        _ = runtime.flush()
+        var out: [String] = []
+        for k in 0...updates {
+            if k > 0 {
+                runtime.set("k", .int(k + 1))
+                _ = runtime.flush()
+            }
+            var text = ""
+            runtime.root.forEachDescendant { text += $0.style.text }
+            out.append(text)
+        }
+        return out
+    }
+
+    private func kernelsTakenFromCache(_ document: Document, _ state: [String: Value], updates: Int) -> Int {
+        let hits = LoomDocumentCache.statistics.hits
+        let runtime = LoomRuntime(document: document, initialState: state, trust: .app)
+        _ = texts(runtime, updates: updates)
+        return LoomDocumentCache.statistics.hits - hits
+    }
+
+    func testALaterViewLeavesAWrongGuessAfterOneMiss() throws {
+        let doc = try document(DocumentCacheTests.guessed)
+        _ = texts(LoomRuntime(document: doc, initialState: DocumentCacheTests.texts, trust: .app), updates: 12)
+        XCTAssertEqual(LoomDocumentCache.statistics.kernels, 2)
+        XCTAssertEqual(kernelsTakenFromCache(doc, DocumentCacheTests.texts, updates: 0), 2)
+    }
+
+    func testALaterViewKeepsAGuessThatHolds() throws {
+        let doc = try document(DocumentCacheTests.guessed)
+        _ = texts(LoomRuntime(document: doc, initialState: DocumentCacheTests.texts, trust: .app), updates: 12)
+        XCTAssertEqual(LoomDocumentCache.statistics.kernels, 2)
+        XCTAssertEqual(kernelsTakenFromCache(doc, DocumentCacheTests.numbers, updates: 20), 1)
+    }
+
+    func testViewsOnManyThreadsLeaveAWrongGuessWithTheSameOutput() throws {
+        let doc = try document(DocumentCacheTests.guessed)
+        LoomDocumentCache.isEnabled = false
+        let wrong = texts(LoomRuntime(document: doc, initialState: DocumentCacheTests.texts, trust: .app), updates: 12)
+        let right = texts(LoomRuntime(document: doc, initialState: DocumentCacheTests.numbers, trust: .app), updates: 12)
+        XCTAssertEqual(right, (1...13).map { String(3 * $0) })
+        LoomDocumentCache.isEnabled = true
+        let lock = NSLock()
+        var results: [Int: [[String]]] = [:]
+        DispatchQueue.concurrentPerform(iterations: 8) { index in
+            var views: [[String]] = []
+            for _ in 0..<4 {
+                let state = index % 2 == 0 ? DocumentCacheTests.texts : DocumentCacheTests.numbers
+                views.append(self.texts(LoomRuntime(document: doc, initialState: state, trust: .app), updates: 12))
+            }
+            lock.lock()
+            results[index] = views
+            lock.unlock()
+        }
+        XCTAssertEqual(results.count, 8)
+        for (index, views) in results {
+            for view in views { XCTAssertEqual(view, index % 2 == 0 ? wrong : right) }
+        }
+        XCTAssertEqual(LoomDocumentCache.statistics.kernels, 2)
+    }
+
     func testDocumentsCompiledSeparatelyDoNotShare() throws {
         let a = try document()
         let b = try document()
