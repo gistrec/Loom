@@ -285,7 +285,9 @@ public final class Node3D {
     var deformedMesh: MeshEntry?
     var physicsBroken = false
     var bodyType: P3BodyType = .dynamic
-    var driven = false
+    var driven = false { didSet { settled = false } }
+    var settled = false
+    var moved = true
     var follows = false
     var navmesh = false
     var poseDirty = false
@@ -301,6 +303,15 @@ public final class Node3D {
     var liveIndex = -1
 
     init(_ element: Element) { self.element = element }
+
+    var canSettle: Bool {
+        guard !moving, tweenStart < 0, swaySpec == nil, attachJoint.isEmpty else { return false }
+        switch kind {
+        case .model, .terrain, .grass: return false
+        case .group: return mesh == nil
+        default: return true
+        }
+    }
 
     public var worldPosition: F3 { F3(world.columns.3.x, world.columns.3.y, world.columns.3.z) }
 
@@ -635,6 +646,7 @@ public final class Scene3DModel {
 
     func apply(_ n: Node3D, _ v: Value, element e: Element, initial: Bool) {
         n.spec = v
+        n.settled = false
         guard case let .record(r) = v else {
             n.kind = .group
             if n.bodySpec != .null || n.jointSpec != .null {
@@ -1250,6 +1262,12 @@ public final class Scene3DModel {
             let count = active.count
             for i in 0..<count {
                 let n = active[i]
+                if n.settled, n.parent < 0 || !buf[n.parent].moved {
+                    n.moved = false
+                    if n.kind == .group { n.hasBounds = false }
+                    continue
+                }
+                n.moved = true
                 if n.tweenStart >= 0 {
                     let elapsed = time - n.tweenStart
                     let p = n.tweenDuration > 0 ? elapsed / n.tweenDuration : 1
@@ -1374,6 +1392,7 @@ public final class Scene3DModel {
                     (n.lo, n.hi) = M3D.transformBounds(n.world, grass.lo, grass.hi)
                     n.hasBounds = true
                 }
+                n.settled = !hasCrossAttachments && n.canSettle
             }
             if hasCrossAttachments {
                 var reattached = [Bool](repeating: false, count: count)
@@ -1616,6 +1635,7 @@ public final class Scene3DModel {
     func propagateVisibility() {
         for n in nodes {
             n.shown = n.visible && (n.parent < 0 || n.parent >= nodes.count || nodes[n.parent].shown)
+            n.settled = false
         }
     }
 
