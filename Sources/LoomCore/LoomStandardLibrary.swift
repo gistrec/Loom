@@ -481,7 +481,7 @@ public enum LoomStandardLibrary {
             guard let days = LoomDate.daysSince1970(year: year, month: month, day: day) else { return nil }
             let midnight = days * 86400
             let offset = tz.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midnight - 86400)))
-            if offset == tz.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midnight + 86400))) { return midnight - offset }
+            if offset == tz.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midnight + 86400))) { return midnight - offset + 1 }
         }
         formatLock.lock()
         defer { formatLock.unlock() }
