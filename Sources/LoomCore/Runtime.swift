@@ -7515,7 +7515,8 @@ public final class LoomRuntime {
 
     private func revealRowField(_ node: Node) -> LoomFieldSite? {
         guard node.children.count == 1 else { return nil }
-        let row = nodes[Int(node.children[0])]
+        var row = nodes[Int(node.children[0])]
+        while row.kind == .bind, row.children.count == 1 { row = nodes[Int(row.children[0])] }
         guard case let .expr(expression)? = row.prop(.id), exprs.indices.contains(Int(expression)),
               case let .operand(.localField(slot, field)) = exprs[Int(expression)].fast,
               slot == Int(node.locals) else { return nil }
@@ -7524,7 +7525,7 @@ public final class LoomRuntime {
         func hasSingleID(_ node: Node, depth: Int) -> Bool {
             guard remaining > 0, depth < 32, depth == 0 || node.prop(.id) == nil else { return false }
             switch node.kind {
-            case .conditional, .forEach, .bind, .fits:
+            case .conditional, .forEach, .fits:
                 return false
             default:
                 break

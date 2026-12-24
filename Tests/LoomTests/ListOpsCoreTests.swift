@@ -160,6 +160,34 @@ final class ListOpsCoreTests: XCTestCase {
         XCTAssertNil(runtime.realizeRow(withId: "even-998-997"))
     }
 
+    func testRowIDsBelowABindingAreLookedUpWithoutAScan() throws {
+        let document = try LoomCompiler.compile("""
+        state rows = []
+        List {
+            for item in rows key item.key {
+                let title = "Title " + str(item.key)
+                VStack {
+                    let note = title + "!"
+                    Text(title)
+                    Text(note)
+                }.id(item.name)
+            }
+        }
+        """)
+        func rows(_ prefix: String) -> Value { .list((0..<1000).map { ["key": .int($0), "name": .string("\(prefix)-\($0)")] }) }
+        let runtime = LoomRuntime(document: document, initialState: ["rows": rows("row")], trust: .app)
+        XCTAssertNil(runtime.realizeRow(withId: "missing"))
+        let before = runtime.stats.evaluations
+        XCTAssertNil(runtime.realizeRow(withId: "Title 5"))
+        XCTAssertNil(runtime.realizeRow(withId: "missing"))
+        XCTAssertLessThan(runtime.stats.evaluations - before, 100)
+        XCTAssertEqual(runtime.rowKey(of: try XCTUnwrap(runtime.realizeRow(withId: "row-900"))), 900)
+        runtime.set("rows", rows("new"))
+        _ = runtime.flush()
+        XCTAssertNil(runtime.realizeRow(withId: "row-901"))
+        XCTAssertEqual(runtime.rowKey(of: try XCTUnwrap(runtime.realizeRow(withId: "new-901"))), 901)
+    }
+
     func testRowIDSearchSkipsUnrelatedBindingsAndInactiveBranches() throws {
         let document = try LoomCompiler.compile(#"""
         state rows = range(1000)
