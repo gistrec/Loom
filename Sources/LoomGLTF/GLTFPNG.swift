@@ -282,8 +282,8 @@ extension GLTFPNG.Image {
                         let (source, width) = across.parts[index]
                         let at = source &* 4
                         precondition(at >= 0 && at < pixels.count - 3)
-                        let pixel = SIMD4(pixels[at], pixels[at &+ 1], pixels[at &+ 2], pixels[at &+ 3])
-                        sum += SIMD4<Float>(pixel) * width * height
+                        let pixel = SIMD4(Float(pixels[at]), Float(pixels[at &+ 1]), Float(pixels[at &+ 2]), Float(pixels[at &+ 3]))
+                        sum += pixel * width * height
                         index += 1
                     }
                     line[x] = sum
@@ -307,52 +307,29 @@ extension GLTFPNG.Image {
     }
 
     private static func halved(_ columns: Int, _ rows: Int, across: Int, down: Int, row draw: (Int, inout [UInt8], Int) -> Void) -> Self {
-        let lanes: UInt64 = 0x00FF_00FF_00FF_00FF, levels = SIMD2<UInt64>(repeating: 0x0000_00FF_0000_00FF)
-        let shift = SIMD2(repeating: UInt64(across + down))
-        let half = SIMD2(repeating: (0x0000_0001_0000_0001 as UInt64) << UInt64(across + down - 1))
-        let words = 1 << (across - 1), lastRow = 1 << down - 1
-        var line = [UInt8](repeating: 0, count: columns << across * 4)
-        var sums = [SIMD2<UInt64>](repeating: .zero, count: columns)
-        var result = Self(width: columns, height: rows, pixels: [UInt8](repeating: 0, count: columns * rows * 4))
+        let size = 1 << across, lastRow = 1 << down - 1
+        let shift = UInt32(across + down), half: UInt32 = 1 << (shift - 1)
+        var line = [UInt8](repeating: 0, count: columns * size * 4)
+        var sums = [UInt16](repeating: 0, count: line.count)
+        var pixels = [UInt8](repeating: 0, count: columns * rows * 4)
         var target = 0
         for y in 0..<(rows << down) {
             draw(y, &line, 0)
-            var source = 0
-            for column in 0..<columns {
-                var even: UInt64 = 0, odd: UInt64 = 0
-                for _ in 0..<words {
-                    let pair = word(line, source)
-                    even &+= pair & lanes
-                    odd &+= pair &>> 8 & lanes
-                    source &+= 8
-                }
-                sums[column] &+= SIMD2(joined(even), joined(odd))
-            }
+            precondition(line.count == sums.count)
+            for index in 0..<sums.count { sums[index] &+= UInt16(line[index]) }
             guard y & lastRow == lastRow else { continue }
             for column in 0..<columns {
-                let level = (sums[column] &+ half) &>> shift & levels
-                let color = level.x | level.y &<< 8
-                let pixel = UInt32(truncatingIfNeeded: color | color &>> 16)
-                precondition(target >= 0 && target < result.pixels.count - 3)
-                for index in 0..<4 { result.pixels[target &+ index] = UInt8(truncatingIfNeeded: pixel &>> UInt32(index &* 8)) }
+                let start = column * size * 4
+                for channel in 0..<4 {
+                    var sum = half
+                    for step in 0..<size { sum &+= UInt32(sums[start &+ step &* 4 &+ channel]) }
+                    pixels[target &+ channel] = UInt8(truncatingIfNeeded: sum &>> shift)
+                }
                 target += 4
-                sums[column] = .zero
             }
+            for index in 0..<sums.count { sums[index] = 0 }
         }
-        return result
-    }
-
-    @inline(__always)
-    private static func word(_ bytes: [UInt8], _ start: Int) -> UInt64 {
-        precondition(start >= 0 && start < bytes.count - 7)
-        func byte(_ index: Int) -> UInt64 { UInt64(bytes[start &+ index]) &<< UInt64(index &* 8) }
-        return byte(0) | byte(1) | byte(2) | byte(3) | byte(4) | byte(5) | byte(6) | byte(7)
-    }
-
-    @inline(__always)
-    private static func joined(_ lanes: UInt64) -> UInt64 {
-        let sum = lanes &+ lanes &>> 32
-        return sum & 0xFFFF | (sum & 0xFFFF_0000) &<< 16
+        return Self(width: columns, height: rows, pixels: pixels)
     }
 
     private static func shares(_ source: Int, _ target: Int) -> (ends: [Int], parts: [(Int, Float)]) {
