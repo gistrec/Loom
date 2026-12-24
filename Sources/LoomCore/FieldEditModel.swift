@@ -101,11 +101,9 @@ public struct LoomFieldEditor: Equatable, Sendable {
         }
     }
 
-    private func unit(_ offset: Int, _ rounding: LoomUTF16Boundary) -> Int { edit.offset(character: characterIndex(forUTF16: offset, rounding: rounding)) }
-
     private func span(_ start: Int, _ end: Int) -> Range<Int> {
-        let low = unit(min(start, end), .down)
-        return low..<(start == end ? low : max(low, unit(max(start, end), .up)))
+        let low = edit.character(at: min(start, end))
+        return low..<(start == end ? low : max(low, edit.characterEnd(at: max(start, end))))
     }
 
     public mutating func beginSession(_ id: UInt64) {
@@ -192,7 +190,7 @@ public struct LoomFieldEditor: Equatable, Sendable {
     @discardableResult
     public mutating func deleteSurroundingText(beforeUTF16: Int, afterUTF16: Int, keepingComposition: Bool = true, session: UInt64? = nil) -> LoomFieldEditResult {
         let kept = surrounded(keepingComposition)
-        return delete(beforeUTF16, afterUTF16, session, around: kept, from: unit(kept.lowerBound - max(0, beforeUTF16), .down), to: unit(kept.upperBound + max(0, min(edit.length, afterUTF16)), .up))
+        return delete(beforeUTF16, afterUTF16, session, around: kept, from: edit.character(at: kept.lowerBound - max(0, beforeUTF16)), to: edit.characterEnd(at: kept.upperBound + max(0, min(edit.length, afterUTF16))))
     }
 
     @discardableResult
@@ -234,12 +232,12 @@ public struct LoomFieldEditor: Equatable, Sendable {
 
     public func textBeforeCursor(maxUTF16: Int) -> String {
         let end = edit.selection.lowerBound
-        return maxUTF16 > 0 ? edit[min(end, unit(end - maxUTF16, .up))..<end] : ""
+        return maxUTF16 > 0 ? edit[min(end, edit.characterEnd(at: end - maxUTF16))..<end] : ""
     }
 
     public func textAfterCursor(maxUTF16: Int) -> String {
         let start = edit.selection.upperBound
-        return maxUTF16 > 0 ? edit[start..<max(start, unit(start + min(edit.length, maxUTF16), .down))] : ""
+        return maxUTF16 > 0 ? edit[start..<max(start, edit.character(at: start + min(edit.length, maxUTF16)))] : ""
     }
 
     public func surroundingText(beforeUTF16: Int, afterUTF16: Int) -> LoomFieldSurrounding {
@@ -265,14 +263,14 @@ public struct LoomFieldEditor: Equatable, Sendable {
         guard accept(session) else { return LoomFieldEditResult(rejected: true) }
         let old = edit
         change(&self)
-        return LoomFieldEditResult(textChanged: !edit.text.utf16.elementsEqual(old.text.utf16), selectionChanged: (edit.anchor, edit.caret) != (old.anchor, old.caret),
+        return LoomFieldEditResult(textChanged: !LoomTextEdit.matches(edit.text, old.text), selectionChanged: (edit.anchor, edit.caret) != (old.anchor, old.caret),
                                    markedChanged: edit.marked != old.marked, committed: commits && recordCommit())
     }
 
     private mutating func applyComposition(_ session: UInt64?, _ change: (inout Self) -> Void) -> LoomFieldEditResult {
         let before = edit.committedText
         var result = apply(session, commits: false, change)
-        if result.anyChange, edit.marked == nil, batchCommitted || !edit.text.utf16.elementsEqual(before.utf16) {
+        if result.anyChange, edit.marked == nil, batchCommitted || !LoomTextEdit.matches(edit.text, before) {
             result.committed = recordCommit()
         }
         return result
@@ -289,6 +287,6 @@ public struct LoomFieldEditor: Equatable, Sendable {
         guard change(&edit, made, range) else { return }
         let start = range.lowerBound, end = start + made.utf16.count
         guard cursor != 1 else { return edit.place(end) }
-        edit.place(cursor > 0 ? unit(end + min(edit.length, cursor - 1), .up) : unit(start + max(-edit.length, cursor), .down))
+        edit.place(cursor > 0 ? edit.characterEnd(at: end + min(edit.length, cursor - 1)) : edit.character(at: start + max(-edit.length, cursor)))
     }
 }

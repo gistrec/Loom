@@ -52,9 +52,18 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     private func index(_ offset: Int) -> String.Index {
-        let at = text.utf16.index(text.startIndex, offsetBy: max(0, min(length, offset)))
-        return at.samePosition(in: text.unicodeScalars) ?? text.unicodeScalars.index(before: text.unicodeScalars.index(after: at))
+        scalarStart(text.utf16.index(text.startIndex, offsetBy: max(0, min(length, offset))))
     }
+
+    private func scalarStart(_ index: String.Index) -> String.Index {
+        index.samePosition(in: text.unicodeScalars) ?? text.unicodeScalars.index(before: text.unicodeScalars.index(after: index))
+    }
+
+    private func characterStart(_ index: String.Index) -> String.Index {
+        index < text.endIndex ? text.index(before: text.index(after: index)) : index
+    }
+
+    static func matches(_ a: String, _ b: String) -> Bool { a.utf8.count == b.utf8.count && a.utf16.elementsEqual(b.utf16) }
 
     public func snapped(_ offset: Int) -> Int { index(offset).utf16Offset(in: text) }
 
@@ -66,35 +75,28 @@ public struct LoomTextEdit: Equatable, Sendable {
     public func bytes(before offset: Int) -> Int { text[..<index(offset)].utf8.count }
 
     public func offset(byte: Int) -> Int {
-        var units = 0, seen = 0
-        for scalar in text.unicodeScalars {
-            seen += UTF8.width(scalar)
-            if seen > byte { break }
-            units += UTF16.width(scalar)
-        }
-        return units
+        scalarStart(text.utf8.index(text.startIndex, offsetBy: max(0, min(text.utf8.count, byte)))).utf16Offset(in: text)
     }
 
-    public func characters(before offset: Int) -> Int {
-        let offset = snapped(offset)
-        var units = 0, count = 0
-        for character in text {
-            units += character.utf16.count
-            if units > offset { break }
-            count += 1
-        }
-        return count
-    }
+    public func characters(before offset: Int) -> Int { text[..<characterStart(index(offset))].count }
 
     public func offset(character: Int) -> Int { text.prefix(max(0, character)).utf16.count }
-    public func character(at offset: Int) -> Int { self.offset(character: characters(before: offset)) }
+    public func character(at offset: Int) -> Int { characterStart(index(offset)).utf16Offset(in: text) }
 
-    public func before(_ offset: Int) -> Int {
-        let offset = snapped(offset), start = character(at: offset)
-        return start < offset ? start : self.offset(character: characters(before: offset) - 1)
+    func characterEnd(at offset: Int) -> Int {
+        let offset = max(0, min(length, offset))
+        return character(at: offset) == offset ? offset : after(offset)
     }
 
-    public func after(_ offset: Int) -> Int { self.offset(character: characters(before: offset) + 1) }
+    public func before(_ offset: Int) -> Int {
+        let at = index(offset), start = characterStart(at)
+        return (start < at || start == text.startIndex ? start : text.index(before: start)).utf16Offset(in: text)
+    }
+
+    public func after(_ offset: Int) -> Int {
+        let at = index(offset)
+        return (at < text.endIndex ? text.index(after: at) : at).utf16Offset(in: text)
+    }
 
     public func pasted(_ text: String) -> String { multiline ? text : LoomSingleLine.joined(text) ?? text }
 
@@ -108,33 +110,41 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     public func word(from offset: Int, forward: Bool) -> Int {
-        let characters = Array(text)
-        var at = forward ? self.characters(before: offset) : text[..<index(offset)].count
+        let inside = index(offset)
+        var at = characterStart(inside)
+        if !forward, at < inside { at = text.index(after: at) }
         func skip(_ letters: Bool) {
-            while forward ? at < characters.count : at > 0 {
-                guard Self.isWord(characters, forward ? at : at - 1) == letters else { return }
-                at += forward ? 1 : -1
+            while forward ? at < text.endIndex : at > text.startIndex {
+                let next = forward ? at : text.index(before: at)
+                guard Self.isWord(text, next) == letters else { return }
+                at = forward ? text.index(after: at) : next
             }
         }
         skip(false)
         skip(true)
-        return self.offset(character: at)
+        return at.utf16Offset(in: text)
     }
 
     public func word(at offset: Int) -> Range<Int> {
-        let characters = Array(text), empty = snapped(offset)..<snapped(offset)
-        func kind(_ at: Int) -> Int {
-            let c = characters[at]
-            return c.isNewline ? 0 : Self.isWord(characters, at) ? 1 : c.isWhitespace ? 2 : 3
+        func kind(_ at: String.Index) -> Int {
+            let c = text[at]
+            return c.isNewline ? 0 : Self.isWord(text, at) ? 1 : c.isWhitespace ? 2 : 3
         }
-        var start = self.characters(before: offset)
-        if start == characters.count || kind(start) == 0 { start -= 1 }
-        guard start >= 0, kind(start) != 0 else { return empty }
-        let found = kind(start)
-        var end = start + 1
-        while start > 0, kind(start - 1) == found { start -= 1 }
-        while end < characters.count, kind(end) == found { end += 1 }
-        return self.offset(character: start)..<self.offset(character: end)
+        let at = index(offset), empty = at.utf16Offset(in: text)
+        var start = characterStart(at), found = start < text.endIndex ? kind(start) : 0
+        if found == 0, start > text.startIndex {
+            start = text.index(before: start)
+            found = kind(start)
+        }
+        guard found != 0 else { return empty..<empty }
+        var end = text.index(after: start)
+        while start > text.startIndex {
+            let before = text.index(before: start)
+            guard kind(before) == found else { break }
+            start = before
+        }
+        while end < text.endIndex, kind(end) == found { end = text.index(after: end) }
+        return start.utf16Offset(in: text)..<end.utf16Offset(in: text)
     }
 
     public mutating func place(_ offset: Int, extending: Bool = false) {
@@ -151,7 +161,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     public mutating func reset(_ value: String) {
-        guard !value.utf16.elementsEqual(text.utf16) else { return }
+        guard !Self.matches(value, text) else { return }
         text = value
         marked = nil
         origin = nil
@@ -188,6 +198,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     func fitted(_ insert: String, _ range: Range<Int>) -> String {
         guard limit > 0 else { return insert }
         let head = text[..<index(range.lowerBound)], tail = text[index(range.upperBound)...]
+        guard head.utf16.count + insert.utf16.count + tail.utf16.count > limit else { return insert }
         let kept = (String(head) + tail).count
         let available = max(0, limit - kept)
         let joinAllowance = (head.isEmpty ? 0 : 2) + (tail.isEmpty ? 0 : 2)
@@ -205,7 +216,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     var committedText: String { origin?.text ?? text }
 
     private var pendingUndo: Snapshot? {
-        guard let groupStart, !groupStart.text.utf16.elementsEqual(committedText.utf16) else { return nil }
+        guard let groupStart, !Self.matches(groupStart.text, committedText) else { return nil }
         return groupStart
     }
 
@@ -219,7 +230,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     private mutating func record(_ old: Snapshot, as kind: EditKind = .other, over range: Range<Int> = 0..<0) {
-        guard groupStart == nil, !old.text.utf16.elementsEqual(text.utf16) else { return }
+        guard groupStart == nil, !Self.matches(old.text, text) else { return }
         if run?.continues(kind, range) != true { recordCommit(old) }
         run = kind == .other ? nil : Run(kind: kind, end: caret)
     }
@@ -328,7 +339,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     private var rejectedDraftOrigin: Snapshot? {
-        guard !allow.isEmpty, let draft = marked, let origin, !origin.text.utf16.elementsEqual(text.utf16),
+        guard !allow.isEmpty, let draft = marked, let origin, !Self.matches(origin.text, text),
               !LoomTextFilter.allows(allow, self[draft]) else { return nil }
         return origin
     }
