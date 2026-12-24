@@ -1389,7 +1389,7 @@ public final class Scene3DModel {
                     n.hasBounds = true
                 }
                 if n.rest == .changed, n.tweenStart < 0 {
-                    n.rest = !hasCrossAttachments && n.canRest ? .placed : .never
+                    n.rest = n.canRest ? .placed : .never
                 }
             }
             if hasCrossAttachments {
