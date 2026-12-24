@@ -1226,7 +1226,7 @@ final class Kernel {
             guard c >= 0, c < f.program.count else { return false }
             let callee = f.program[c]
             if n == 0, callee.isShared, let result = (f.env as? HostEnvironment)?.runtime?.sharedResult(i.c) {
-                st += result.steps + 1 + VM.cost(result.value)
+                st += 1
                 if st > VM.stepLimit { return false }
                 v[d] = result.value
                 break

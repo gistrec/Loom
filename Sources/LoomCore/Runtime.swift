@@ -1691,7 +1691,6 @@ public final class LoomRuntime {
 
     private func noteChangedSlot(_ slot: Int) {
         actionEffects &+= 1
-        if !sharedResults.isEmpty { sharedResults.removeAll(keepingCapacity: true) }
         var set = SlotSet()
         swap(&set, &changedSlots)
         set.insert(slot)

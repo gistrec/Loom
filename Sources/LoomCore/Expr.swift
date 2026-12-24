@@ -443,7 +443,6 @@ public struct Expr: Hashable {
         for instruction in exprs[Int(f)].code {
             let callee: Int32
             switch instruction {
-            case .host: return nil
             case let .call(function, _) where !function.isRepeatable: return nil
             case let .apply(g, _): callee = g
             case let .each(_, g, _):
@@ -1009,7 +1008,7 @@ public enum VM {
                 }
                 let callee = program[Int(f)]
                 if callee.isShared, n == 0, stack.probe == nil, shares(at: depth), let result = (env as? HostEnvironment)?.runtime?.sharedResult(f) {
-                    steps += result.steps + 1 + cost(result.value)
+                    steps += 1
                     if steps > stepLimit { return .null }
                     stack.append(result.value)
                     break
