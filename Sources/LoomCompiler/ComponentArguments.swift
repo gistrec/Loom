@@ -19,7 +19,7 @@ struct ArgumentReads {
 }
 
 struct ComponentReads {
-    var parameters: [String: ArgumentReads] = [:]
+    var parameters: [ArgumentReads] = []
     var slots: [String: ArgumentReads.Certainty] = [:]
 
     mutating func noteSlot(_ name: String, _ certainty: ArgumentReads.Certainty) {
@@ -39,12 +39,14 @@ private struct ArgumentCost {
 }
 
 extension Codegen {
-    mutating func boundArguments(of component: ComponentAST, module: Int, in inner: Scope, hasModifiers: Bool) throws -> [Prop] {
-        guard bindsArguments, unrolling == 0, !in3D, inner.params.values.contains(where: { Self.containsCall($0.0) || Self.isParameter($0.0, $0.1) }) else { return [] }
+    mutating func bindArguments(_ calling: [Int], of component: ComponentAST, module: Int, in inner: Scope, hasModifiers: Bool) throws -> [Prop] {
+        inner.passesCalls = !calling.isEmpty
+        guard !calling.isEmpty, bindsArguments, unrolling == 0, !in3D else { return [] }
         let reads = componentReads(component, module: module).parameters
         var props: [Prop] = []
-        for (name, _) in component.params {
-            guard let read = reads[name], read.count > 1, read.certainty == .always || read.certainty == .unlessOverridden && !hasModifiers,
+        for index in calling where index < reads.count {
+            let name = component.params[index].0, read = reads[index]
+            guard read.count > 1, read.certainty == .always || read.certainty == .unlessOverridden && !hasModifiers,
                   let (argument, origin) = inner.params[name], inner.localCount < Self.maxLocals, props.count < 64 else { continue }
             var cost = ArgumentCost()
             guard measure(argument, origin, &cost), cost.callsFunction, cost.steps * (read.count - 1) >= ArgumentCost.least, !isLiteral(argument, origin) else { continue }
@@ -55,17 +57,24 @@ extension Codegen {
             inner.localCount += 1
         }
         hasBoundArguments = hasBoundArguments || !props.isEmpty
+        inner.passesCalls = props.count < calling.count
         return props
+    }
+
+    func reachesCall(_ argument: ExprAST, _ scope: Scope) -> Bool {
+        switch argument {
+        case .literal, .enumCase, .binding: return false
+        case let .field(base, _, _): return reachesCall(base, scope)
+        case let .ident(name, _):
+            guard scope.passesCalls, boundArgument(name, in: scope) == nil, let (argument, origin) = scope.lookupParam(name) else { return false }
+            return reachesCall(argument, origin)
+        default: return Self.containsCall(argument)
+        }
     }
 
     func boundArgument(_ name: String, in scope: Scope) -> Int32? {
         guard readsBoundArguments, hasBoundArguments, case let .parameter(_, _, owner)? = scope.lookupReference(name) else { return nil }
         return owner.boundArguments[name]
-    }
-
-    private static func isParameter(_ e: ExprAST, _ scope: Scope) -> Bool {
-        guard case let .ident(name, _) = e else { return false }
-        return scope.lookupParam(name) != nil
     }
 
     private static func containsCall(_ e: ExprAST) -> Bool {
@@ -174,12 +183,13 @@ extension Codegen {
         if let known = readsOfComponents[place] { return known }
         readsOfComponents[place] = ComponentReads()
         var reads = ComponentReads()
-        noteReads(component.body, Set(component.params.map(\.0)), .always, isRoot: true, module: module, &reads)
+        reads.parameters = Array(repeating: ArgumentReads(), count: component.params.count)
+        noteReads(component.body, component.params.map { $0.0 }, .always, isRoot: true, module: module, &reads)
         readsOfComponents[place] = reads
         return reads
     }
 
-    private mutating func noteReads(_ views: [ViewAST], _ names: Set<String>, _ certainty: ArgumentReads.Certainty, isRoot: Bool, module: Int, _ reads: inout ComponentReads) {
+    private mutating func noteReads(_ views: [ViewAST], _ names: [String?], _ certainty: ArgumentReads.Certainty, isRoot: Bool, module: Int, _ reads: inout ComponentReads) {
         work.add(views.count)
         var names = names
         let isRoot = isRoot && views.reduce(0) { if case .local = $1 { $0 } else { $0 + 1 } } == 1
@@ -189,11 +199,11 @@ extension Codegen {
                 continue
             }
             noteReads(value, names, index + 1 < views.count ? certainty : .never, module: module, &reads)
-            names.remove(name)
+            Self.hide([name], in: &names)
         }
     }
 
-    private mutating func noteReads(_ view: ViewAST, _ names: Set<String>, _ certainty: ArgumentReads.Certainty, isRoot: Bool, module: Int, _ reads: inout ComponentReads) {
+    private mutating func noteReads(_ view: ViewAST, _ names: [String?], _ certainty: ArgumentReads.Certainty, isRoot: Bool, module: Int, _ reads: inout ComponentReads) {
         switch view {
         case .local: break
         case .content: reads.noteSlot("content", certainty)
@@ -206,11 +216,11 @@ extension Codegen {
             if let otherwise { noteReads(otherwise, names, .never, isRoot: false, module: module, &reads) }
         case let .forEach(item, index, items, key, body, _, _):
             noteReads(items, names, certainty, module: module, &reads)
-            let inner = names.subtracting([item, index ?? item])
+            let inner = Self.names(names, hiding: [item, index ?? item])
             if let key { noteReads(key, inner, .never, module: module, &reads) }
             noteReads(body, inner, .never, isRoot: false, module: module, &reads)
         case let .inlineFor(item, index, _, body, _):
-            noteReads(body, names.subtracting([item, index ?? item]), .never, isRoot: false, module: module, &reads)
+            noteReads(body, Self.names(names, hiding: [item, index ?? item]), .never, isRoot: false, module: module, &reads)
         case let .call(name, args, children, _, modifiers, _):
             let own = isRoot ? min(certainty, .unlessOverridden) : certainty
             for (index, modifier) in modifiers.enumerated() {
@@ -235,11 +245,19 @@ extension Codegen {
         }
     }
 
-    private mutating func noteArguments(_ args: [Arg], of component: ComponentAST, _ nested: ComponentReads, _ names: Set<String>, _ certainty: ArgumentReads.Certainty, isRoot: Bool, hasModifiers: Bool, module: Int, _ reads: inout ComponentReads) {
-        let labels = Set(args.compactMap(\.label))
-        var positions = component.params.lazy.map(\.0).filter { !labels.contains($0) }.makeIterator()
+    private mutating func noteArguments(_ args: [Arg], of component: ComponentAST, _ nested: ComponentReads, _ names: [String?], _ certainty: ArgumentReads.Certainty, isRoot: Bool, hasModifiers: Bool, module: Int, _ reads: inout ComponentReads) {
+        let labels = args.compactMap(\.label)
+        var next = 0
         for argument in args {
-            guard case let .expr(value) = argument.value, let name = argument.label ?? positions.next(), let read = nested.parameters[name] else { continue }
+            var position = next
+            if let label = argument.label {
+                position = component.params.firstIndex { $0.0 == label } ?? component.params.count
+            } else {
+                while position < component.params.count, labels.contains(component.params[position].0) { position += 1 }
+                next = position + 1
+            }
+            guard case let .expr(value) = argument.value, position < nested.parameters.count else { continue }
+            let read = nested.parameters[position]
             var own = read.certainty
             if own == .unlessOverridden { own = hasModifiers ? .never : isRoot ? .unlessOverridden : .always }
             switch value {
@@ -250,7 +268,19 @@ extension Codegen {
         }
     }
 
-    private mutating func noteSlots(_ children: [ViewAST], _ nested: ComponentReads, _ names: Set<String>, _ certainty: ArgumentReads.Certainty, module: Int, _ reads: inout ComponentReads) {
+    private static func names(_ names: [String?], hiding hidden: [String]) -> [String?] {
+        var names = names
+        hide(hidden, in: &names)
+        return names
+    }
+
+    private static func hide(_ hidden: [String], in names: inout [String?]) {
+        for name in hidden {
+            if let index = names.firstIndex(of: name) { names[index] = nil }
+        }
+    }
+
+    private mutating func noteSlots(_ children: [ViewAST], _ nested: ComponentReads, _ names: [String?], _ certainty: ArgumentReads.Certainty, module: Int, _ reads: inout ComponentReads) {
         var content: [ViewAST] = []
         for child in children {
             guard case let .slot(name, parameters, body?, _) = child else {
@@ -261,12 +291,12 @@ extension Codegen {
             let hidden = parameters.compactMap { parameter -> String? in
                 if case let .ident(name, _) = parameter { name } else { nil }
             }
-            noteReads(body, names.subtracting(hidden), min(certainty, shown), isRoot: false, module: module, &reads)
+            noteReads(body, Self.names(names, hiding: hidden), min(certainty, shown), isRoot: false, module: module, &reads)
         }
         if let shown = nested.slots["content"] { noteReads(content, names, min(certainty, shown), isRoot: false, module: module, &reads) }
     }
 
-    private func noteReads(_ e: ExprAST, _ names: Set<String>, _ certainty: ArgumentReads.Certainty, count: Int = 1, module: Int, _ reads: inout ComponentReads) {
+    private func noteReads(_ e: ExprAST, _ names: [String?], _ certainty: ArgumentReads.Certainty, count: Int = 1, module: Int, _ reads: inout ComponentReads) {
         work.add(1)
         func note(_ e: ExprAST, _ certainty: ArgumentReads.Certainty) {
             noteReads(e, names, certainty, count: count, module: module, &reads)
@@ -274,7 +304,7 @@ extension Codegen {
         switch e {
         case .literal, .enumCase, .binding, .awaitCall: break
         case let .ident(name, _):
-            if names.contains(name) { reads.parameters[name, default: ArgumentReads()].add(certainty, count) }
+            if let index = names.firstIndex(of: name) { reads.parameters[index].add(certainty, count) }
         case let .list(items), let .interpolation(items):
             for item in items { note(item, certainty) }
         case let .record(fields):
@@ -293,7 +323,7 @@ extension Codegen {
             note(a, .never)
             note(b, .never)
         case let .lambda(parameters, body, _):
-            noteReads(body, names.subtracting(parameters), .never, count: count, module: module, &reads)
+            noteReads(body, Self.names(names, hiding: parameters), .never, count: count, module: module, &reads)
         case let .call(name, args, _):
             let symbol = modules?.symbol(name, module: module) ?? name
             let isInlined = inlineBodies[symbol] != nil || file.functionTypes[symbol]?.isHigherOrder == true || names.contains(name)
