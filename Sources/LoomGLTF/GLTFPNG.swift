@@ -255,41 +255,33 @@ extension GLTFPNG.Image {
             return Self(width: width, height: height, pixels: pixels)
         }
         let scale = Double(maxDimension) / Double(max(width, height))
-        let columns = max(1, Int((Double(width) * scale).rounded()))
-        let rows = max(1, Int((Double(height) * scale).rounded()))
-        if let across = halvings(width, columns), across > 0, let down = halvings(height, rows) {
-            return halved(columns, rows, across: across, down: down, row: draw)
+        let fitted = (width: max(1, Int((Double(width) * scale).rounded())), height: max(1, Int((Double(height) * scale).rounded())))
+        if let across = halvings(width, fitted.width), across > 0, let down = halvings(height, fitted.height) {
+            return halved(fitted.width, fitted.height, across: across, down: down, row: draw)
         }
         var pixels = [UInt8](repeating: 0, count: width * 4)
         var current = -1
-        let across = shares(width, columns), down = shares(height, rows)
-        var result = Self(width: columns, height: rows, pixels: [])
-        result.pixels.reserveCapacity(columns * rows * 4)
-        var line = [SIMD4<Float>](repeating: .zero, count: columns)
-        var top = 0
-        for bottom in down.ends {
+        let columns = Self.shares(width, fitted.width)
+        let rows = Self.shares(height, fitted.height)
+        var result = Self(width: columns.count, height: rows.count, pixels: [])
+        result.pixels.reserveCapacity(columns.count * rows.count * 4)
+        var line = [SIMD4<Float>](repeating: .zero, count: columns.count)
+        for row in rows {
             for index in line.indices { line[index] = .zero }
-            for (y, height) in down.parts[top..<bottom] {
+            for (y, height) in row {
                 if current != y {
                     draw(y, &pixels, 0)
                     current = y
                 }
-                var index = 0
-                for x in 0..<columns {
+                for (x, column) in columns.enumerated() {
                     var sum = line[x]
-                    let end = across.ends[x]
-                    while index < end {
-                        let (source, width) = across.parts[index]
-                        let at = source &* 4
-                        precondition(at >= 0 && at < pixels.count - 3)
-                        let pixel = SIMD4(Float(pixels[at]), Float(pixels[at &+ 1]), Float(pixels[at &+ 2]), Float(pixels[at &+ 3]))
-                        sum += pixel * width * height
-                        index += 1
+                    for (source, width) in column {
+                        let pixel = SIMD4(pixels[source * 4], pixels[source * 4 + 1], pixels[source * 4 + 2], pixels[source * 4 + 3])
+                        sum += SIMD4<Float>(pixel) * width * height
                     }
                     line[x] = sum
                 }
             }
-            top = bottom
             for sum in line {
                 for channel in 0..<4 {
                     let whole = Int(sum[channel]), level = sum[channel] - Float(whole) >= 0.5 ? whole + 1 : whole
@@ -320,11 +312,14 @@ extension GLTFPNG.Image {
             guard y & lastRow == lastRow else { continue }
             for column in 0..<columns {
                 let start = column * size * 4
-                for channel in 0..<4 {
-                    var sum = half
-                    for step in 0..<size { sum &+= UInt32(sums[start &+ step &* 4 &+ channel]) }
-                    pixels[target &+ channel] = UInt8(truncatingIfNeeded: sum &>> shift)
+                var sum = SIMD4<UInt32>(repeating: half)
+                for at in stride(from: start, to: start + size * 4, by: 4) {
+                    precondition(at >= 0 && at < sums.count - 3)
+                    sum &+= SIMD4(UInt32(sums[at]), UInt32(sums[at &+ 1]), UInt32(sums[at &+ 2]), UInt32(sums[at &+ 3]))
                 }
+                sum = sum &>> SIMD4(repeating: shift)
+                precondition(target >= 0 && target < pixels.count - 3)
+                for channel in 0..<4 { pixels[target &+ channel] = UInt8(truncatingIfNeeded: sum[channel]) }
                 target += 4
             }
             for index in 0..<sums.count { sums[index] = 0 }
@@ -332,19 +327,14 @@ extension GLTFPNG.Image {
         return Self(width: columns, height: rows, pixels: pixels)
     }
 
-    private static func shares(_ source: Int, _ target: Int) -> (ends: [Int], parts: [(Int, Float)]) {
+    private static func shares(_ source: Int, _ target: Int) -> [[(Int, Float)]] {
         let step = Double(source) / Double(target)
-        var ends: [Int] = [], parts: [(Int, Float)] = []
-        ends.reserveCapacity(target)
-        parts.reserveCapacity(source + target)
-        for index in 0..<target {
+        return (0..<target).map { index in
             let from = Double(index) * step
             let to = min(Double(source), Double(index + 1) * step)
-            for place in Int(from)..<max(Int(from) + 1, min(source, Int(to.rounded(.up)))) {
-                parts.append((place, Float((min(to, Double(place + 1)) - max(from, Double(place))) / step)))
+            return (Int(from)..<max(Int(from) + 1, min(source, Int(to.rounded(.up))))).map { place in
+                (place, Float((min(to, Double(place + 1)) - max(from, Double(place))) / step))
             }
-            ends.append(parts.count)
         }
-        return (ends, parts)
     }
 }
