@@ -814,7 +814,9 @@ struct Codegen {
 
     mutating func emitPureBindings(_ bindings: ArraySlice<PureBinding>, body: ExprAST, resultType: LoomType?, generics: Set<String>, scope: Scope, loc: Location, code: inout [Instr]) throws {
         var current = scope
+        var starts: [Int] = []
         for binding in bindings {
+            starts.append(code.count)
             if let declared = binding.type {
                 try validateType(declared, binding.loc, generics: generics)
                 try requireType(binding.value, declared, scope: current, loc: binding.loc)
@@ -827,7 +829,9 @@ struct Codegen {
             current = inner
         }
         if let resultType { try requireType(body, resultType, scope: current, loc: loc) }
+        let result = code.count
         try emit(body, current, &code)
+        moveBindingsIntoBranches(starts, firstLocal: scope.localCount, result: result, &code)
     }
 
     mutating func isFoldable(_ f: Int32) -> Bool {
@@ -3743,11 +3747,11 @@ struct Codegen {
 }
 
 extension Instr {
-    fileprivate func movingJumps(by offset: Int32) -> Instr {
+    func movingJumps(by offset: Int32, through last: Int32 = .max) -> Instr {
         switch self {
-        case let .jump(target): return .jump(target + offset)
-        case let .jumpIfFalse(target): return .jumpIfFalse(target + offset)
-        case let .shortCircuit(op, target): return .shortCircuit(op, target + offset)
+        case let .jump(target) where target <= last: return .jump(target + offset)
+        case let .jumpIfFalse(target) where target <= last: return .jumpIfFalse(target + offset)
+        case let .shortCircuit(op, target) where target <= last: return .shortCircuit(op, target + offset)
         default: return self
         }
     }
