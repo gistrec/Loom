@@ -156,7 +156,10 @@ impl Drawing {
             return tinted_bitmap(self.map.width(), self.map.height(), self.map.take(), tint);
         }
         let (width, height) = (self.map.width(), self.map.height());
-        soft::bitmap(width, height, self.map.take())
+        let mut pixels = self.map.take();
+        soft::swap_red_and_blue(&mut pixels);
+        let image = BgraImage::from_premultiplied_bgra(width, height, pixels).ok()?;
+        Some(Arc::new(RenderImage::from_frames([ImageFrame { image, delay: Duration::ZERO }])))
     }
 }
 
@@ -572,6 +575,31 @@ mod tests {
         });
         near(at(5, 5), [0, 255, 0, 128], 1);
         near(at(15, 5), [0, 255, 0, 64], 1);
+    }
+
+    #[test]
+    fn a_faded_picture_keeps_the_colors_of_its_clear_parts() {
+        reset();
+        begin(rect(0., 0., 100., 100.), 1.);
+        assert!(loom_drawing_begin(2, 1));
+        area(0., 0., 1., 1.);
+        loom_drawing_fill(0xc8640a80, false);
+        area(1., 0., 1., 1.);
+        loom_drawing_fill(0x0a64c8ff, false);
+        assert!(loom_drawing_end(1, 0));
+        let pixels = |opacity: u8| {
+            let image = stage(|s| s.drawings.image(1, opacity).unwrap());
+            assert!(!image.is_premultiplied(0));
+            [0, 1].map(|at| image.as_bytes(0).unwrap().as_chunks::<4>().0[at])
+        };
+        let whole = pixels(255);
+        near(whole[0], [10, 100, 200, 128], 2);
+        near(whole[1], [200, 100, 10, 255], 0);
+        for opacity in [1, 64, 128, 254] {
+            let faded = whole.map(|[b, g, r, a]| [b, g, r, ((u16::from(a) * u16::from(opacity) + 127) / 255) as u8]);
+            assert_eq!(pixels(opacity), faded);
+        }
+        reset();
     }
 
     #[test]
