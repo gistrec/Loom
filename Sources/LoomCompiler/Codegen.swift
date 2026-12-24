@@ -814,7 +814,9 @@ struct Codegen {
 
     mutating func emitPureBindings(_ bindings: ArraySlice<PureBinding>, body: ExprAST, resultType: LoomType?, generics: Set<String>, scope: Scope, loc: Location, code: inout [Instr]) throws {
         var current = scope
+        var starts: [Int] = []
         for binding in bindings {
+            starts.append(code.count)
             if let declared = binding.type {
                 try validateType(declared, binding.loc, generics: generics)
                 try requireType(binding.value, declared, scope: current, loc: binding.loc)
@@ -827,7 +829,9 @@ struct Codegen {
             current = inner
         }
         if let resultType { try requireType(body, resultType, scope: current, loc: loc) }
+        let result = code.count
         try emit(body, current, &code)
+        moveBindingsIntoBranches(starts, firstLocal: scope.localCount, result: result, &code)
     }
 
     mutating func isFoldable(_ f: Int32) -> Bool {

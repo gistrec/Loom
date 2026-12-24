@@ -47,13 +47,31 @@ struct KEnv {
     var vals: [KV?]
     var root: Bool
     var size: Int?
-    var stores = 0
+    var stored: UInt64 = 0
+    var lost: UInt64 = 0
 
-    func get(_ l: Int32) -> KV {
+    func get(_ l: Int32) throws -> KV {
+        guard lost & KEnv.mark(l) == 0 else { throw KFail() }
+        return value(l)
+    }
+
+    func value(_ l: Int32) -> KV {
         let i = Int(l)
         if i >= 0, i < vals.count, let v = vals[i] { return v }
         return root ? .local(l) : .c(.null)
     }
+
+    func branch() -> KEnv {
+        var copy = self
+        copy.stored = 0
+        return copy
+    }
+
+    mutating func leave(_ branch: KEnv) {
+        lost |= branch.stored | branch.lost
+    }
+
+    static func mark(_ l: Int32) -> UInt64 { 1 << UInt64(Swift.max(0, Swift.min(l, 63))) }
 }
 
 private indirect enum KMerge {
@@ -922,7 +940,7 @@ struct KCompiler {
         code = []
         pushScope()
         cost = 0
-        var envA = env
+        var envA = env.branch()
         let x = try run(code0, a.lowerBound, a.upperBound, &envA)
         let costA = cost
         var bufA = code
@@ -930,12 +948,13 @@ struct KCompiler {
         code = []
         pushScope()
         cost = 0
-        var envB = env
+        var envB = env.branch()
         let y = try run(code0, b.lowerBound, b.upperBound, &envB)
         let costB = cost
         var bufB = code
         popScope()
-        guard envA.stores == env.stores, envB.stores == env.stores else { throw KFail() }
+        env.leave(envA)
+        env.leave(envB)
         let p = try plan(x, y)
         code = bufA
         pushScope()
@@ -986,12 +1005,12 @@ struct KCompiler {
         code = []
         pushScope()
         cost = 0
-        var envRight = env
+        var envRight = env.branch()
         let y = try run(code0, right.lowerBound, right.upperBound, &envRight)
         let costRight = cost
         var evaluated = code
         popScope()
-        guard envRight.stores == env.stores else { throw KFail() }
+        env.leave(envRight)
         let p = try plan(left, y)
         code = evaluated
         pushScope()
@@ -1120,9 +1139,9 @@ struct KCompiler {
         switch rest.popFirst() {
         case let .push(value)?: key = .c(value)
         case let .slot(slot)?: key = .slot(slot)
-        case let .local(local)? where Int(local) < base: key = env.get(local)
+        case let .local(local)? where Int(local) < base: key = try env.get(local)
         case let .localField(local, site)? where Int(local) < base:
-            key = env.get(local)
+            key = try env.get(local)
             keyField = site
         default: return nil
         }
@@ -1238,11 +1257,11 @@ struct KCompiler {
             }
         }
         if looping, env.root { for l in 0..<base { noteRead(Int32(l)) } }
-        var vals: [KV?] = (0..<base).map { Optional(env.get(Int32($0))) }
+        var vals: [KV?] = (0..<base).map { Optional(env.value(Int32($0))) }
         if op == .reduce { vals.append(accScalar ? .s(acc) : .v(acc)) }
         vals.append(item)
         vals.append(.s(i))
-        var bodyEnv = KEnv(vals: vals, root: false, size: vals.count)
+        var bodyEnv = KEnv(vals: vals, root: false, size: vals.count, lost: env.lost & ((1 << UInt64(base)) &- 1))
         let saved = code
         let savedCost = cost
         let savedMemoIndexReg = memoIndexReg
@@ -1440,15 +1459,15 @@ struct KCompiler {
             case let .slot(s): stack.append(.slot(s))
             case let .local(l):
                 if looping, env.root { noteRead(l) }
-                stack.append(env.get(l))
+                stack.append(try env.get(l))
             case let .localField(l, s):
                 cost += 1
                 if looping, env.root { noteRead(l) }
-                stack.append(try field(env.get(l), s))
+                stack.append(try field(try env.get(l), s))
             case let .localIndex(l, k):
                 cost += 2
                 if looping, env.root { noteRead(l) }
-                stack.append(try index(env.get(l), .c(.int(Int(k)))))
+                stack.append(try index(try env.get(l), .c(.int(Int(k)))))
             case let .field(s):
                 let b = try pop()
                 stack.append(try field(b, s))
@@ -1518,7 +1537,7 @@ struct KCompiler {
                 }
             case let .store(k):
                 let v = try pop()
-                env.stores += 1
+                env.stored |= KEnv.mark(Int32(k))
                 if let size = env.size, Int(k) < size {
                     while env.vals.count <= Int(k) { env.vals.append(nil) }
                     env.vals[Int(k)] = v
