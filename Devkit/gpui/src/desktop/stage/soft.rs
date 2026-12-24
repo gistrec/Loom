@@ -1,4 +1,5 @@
 mod below;
+mod emoji;
 mod flat;
 mod lens;
 mod panel;
@@ -150,11 +151,15 @@ struct Sources {
 
 struct Glyph {
     place: Bounds<DevicePixels>,
-    pixels: Vec<u8>,
+    pixels: Rc<[u8]>,
     used: bool,
 }
 
-type Glyphs = HashMap<(RenderGlyphParams, u32), Glyph>;
+#[derive(Default)]
+struct Glyphs {
+    drawn: HashMap<(RenderGlyphParams, u32), Glyph>,
+    emoji: emoji::Kept,
+}
 
 struct Canvas {
     map: Pixmap,
@@ -257,7 +262,7 @@ impl Layers {
     }
 
     pub(super) fn forget_glyphs(&mut self) {
-        self.glyphs.clear();
+        self.glyphs = Glyphs::default();
     }
 
     pub(super) fn sweep(&mut self, mut retire: impl FnMut(Arc<RenderImage>)) {
@@ -268,7 +273,8 @@ impl Layers {
         self.turned.retain(|_, held| std::mem::take(&mut held.painted));
         self.canvases.retain(|_, canvas| std::mem::take(&mut canvas.used));
         self.sources.sweep();
-        self.glyphs.retain(|_, glyph| std::mem::take(&mut glyph.used));
+        self.glyphs.drawn.retain(|_, glyph| std::mem::take(&mut glyph.used));
+        self.glyphs.emoji.sweep();
     }
 }
 
@@ -858,11 +864,11 @@ fn source<'a>(sources: &'a mut Sources, data: &Arc<RenderImage>, most: u32) -> O
 
 fn glyph(glyphs: &mut Glyphs, params: RenderGlyphParams, color: Hsla) -> Option<&Glyph> {
     let ink = if params.is_emoji { 0 } else { u32::from(Rgba::from(color)) };
-    let glyph = match glyphs.entry((params, ink)) {
+    let glyph = match glyphs.drawn.entry((params, ink)) {
         Entry::Occupied(known) => known.into_mut(),
         Entry::Vacant(new) => {
             let params = &new.key().0;
-            let (place, pixels) = if params.is_emoji { emoji(params)? } else { letter(params, color)? };
+            let (place, pixels) = if params.is_emoji { glyphs.emoji.get(params)? } else { letter(params, color).map(|(place, pixels)| (place, pixels.into()))? };
             new.insert(Glyph { place, pixels, used: true })
         }
     };
@@ -3202,7 +3208,7 @@ mod tests {
         let ids = written(&[(c"banana bandana", 0x204060ff), (c"nab a banana", 0xff000080), (c"banana bandana", 0x204060ff)], &[12., 15.5]);
         start();
         write(&ids, 1.07);
-        let mut glyphs = Glyphs::new();
+        let mut glyphs = Glyphs::default();
         STAGE.with_borrow(|s| for resolution in [0.4, 1., 1.75] {
             let group = Group::gather(&s.frame.items, 0, &s.frame.stops, &[]).unwrap();
             let [left, top, right, bottom] = edges(&group.bounds);
@@ -3215,10 +3221,10 @@ mod tests {
                 let at = [(origin[0] - left, place.origin.x), (origin[1] - top, place.origin.y)].map(|(v, by)| (v * resolution).round() as i32 + by.0);
                 cover(&mut plain, at, place.size.width.0, &coverage, channels(*color), None);
             }
-            let known = glyphs.len();
+            let known = glyphs.drawn.len();
             let drawn = group.draw(resolution, &[], &mut Sources::default(), &mut glyphs, false).unwrap();
             assert!(drawn == plain, "{resolution}");
-            assert!((glyphs.len() - known) * 3 < group.parts.len(), "{} {known} {}", glyphs.len(), group.parts.len());
+            assert!((glyphs.drawn.len() - known) * 3 < group.parts.len(), "{} {known} {}", glyphs.drawn.len(), group.parts.len());
         });
         reset();
         text::reset();
@@ -3237,7 +3243,7 @@ mod tests {
             write(&ids, 1.);
             assert!(loom_blur_end(sigma));
             STAGE.with_borrow_mut(|s| s.layers.sweep(drop));
-            STAGE.with_borrow(|s| s.layers.glyphs.len())
+            STAGE.with_borrow(|s| s.layers.glyphs.drawn.len())
         };
         assert_eq!([5., 4., 4.].map(known), [3, 3, 0]);
         reset();
@@ -3535,7 +3541,7 @@ mod shots {
                 written(c"👋", opacity);
                 assert!(loom_blur_end(sigma));
             }
-            KEPT.set(KEPT.get().max(STAGE.with_borrow(|s| s.layers.glyphs.len())));
+            KEPT.set(KEPT.get().max(STAGE.with_borrow(|s| s.layers.glyphs.drawn.len())));
         }
         shot("emoji-kept", 60., scene);
         let is_colored = plain().pixels().any(|pixel| pixel.0[0].abs_diff(pixel.0[2]) > 60);
