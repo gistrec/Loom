@@ -466,6 +466,25 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
         XCTAssertNil(p.scene.pick(origin: F3(0, 5, 0), direction: F3(0, -1, 0)))
     }
 
+    func testAHiddenNodeOrPanelComesBack() throws {
+        for (node, panels) in [("Mesh(.box)", 0), ("Panel3D(.layers, width: 2) { Text(\"a\") }", 1), ("Panel3D(.texture, width: 2) { Text(\"a\") }", 1)] {
+            let v = try view("""
+            state away = false
+            Scene3D(camera: .perspective(position: [0, 0, 10], target: [0, 0, 0])) {
+                \(node).hidden(away)
+            }.frame(width: 400, height: 300)
+            """)
+            let p = try XCTUnwrap(v.plugin(LoomScenePlugin.self))
+            for away in [true, false, true, false] {
+                v.runtime.set("away", .bool(away))
+                v.updateNow()
+                p.render(dt: 0)
+                XCTAssertEqual(p.scene.nodes.count, away ? 0 : 1, node)
+                XCTAssertEqual(p.placements.count, away ? 0 : panels, node)
+            }
+        }
+    }
+
     func testGroupWithOnlyHiddenChildrenHasNoBounds() throws {
         let v = try view("""
         state shown = false

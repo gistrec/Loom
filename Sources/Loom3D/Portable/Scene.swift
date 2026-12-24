@@ -425,6 +425,8 @@ public final class Scene3DModel {
     var ids: [String: Int] = [:]
     var tags: [String: Int32] = [:]
     var structureDirty = true
+    private struct HiddenElement { weak var element: Element? }
+    private var hiddenElements: [HiddenElement] = []
     public internal(set) var panels: [Node3D] = []
     var panelNodes: [ObjectIdentifier: Node3D] = [:]
     var modelResolver: ((_ name: String, _ trust: LoomTrust) -> Model3DAsset?)?
@@ -1032,6 +1034,7 @@ public final class Scene3DModel {
         if !structural {
             for n in authoredNodes where n.element == nil { structural = true; break }
         }
+        if !structural { structural = hiddenElements.contains { $0.element?.style.hidden == false } }
         if structural || structureDirty {
             rebuild(root)
             changed = true
@@ -1047,6 +1050,7 @@ public final class Scene3DModel {
         var out: [Node3D] = []
         out.reserveCapacity(nodes.count)
         ids.removeAll(keepingCapacity: true)
+        hiddenElements.removeAll(keepingCapacity: true)
         droppedNodes = 0
         let cap = limits.nodes
         terrains.removeAll(keepingCapacity: true)
@@ -1055,7 +1059,11 @@ public final class Scene3DModel {
         var terrainCells = side * side
         var livePanels: [Node3D] = []
         func walk(_ e: Element, _ parent: Int) {
-            for c in e.children where !c.style.hidden {
+            for c in e.children {
+                if c.style.hidden {
+                    hiddenElements.append(HiddenElement(element: c))
+                    continue
+                }
                 var p = parent
                 if c.style.node3d != .null {
                     let n: Node3D

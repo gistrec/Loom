@@ -116,6 +116,30 @@ final class SceneNodeUpdateTests: XCTestCase {
         }
     }
 
+    func testHiddenNodesLeaveTheSceneAndComeBack() throws {
+        for node in ["Mesh(.box)", "Voxels(palette: [\"r\": \"#ff0000\"], size: [1, 1, 1], data: \"r\", scale: 1)", "Light(.point)", "Model(\"robot\")", "Emitter3D(image: \"spark\", rate: 2, life: 3)", "Terrain(size: [8, 8])",
+                     "Panel3D(width: 2) { Text(\"a\") }", "Group { Mesh(.sphere).id(\"child\") }"] {
+            let stage = try SceneStage(nodes: "Mesh(.box).id(\"first\"); \(node).hidden(away).id(\"node\"); Mesh(.box).id(\"last\")", states: "state away = false")
+            let node = try stage.node("node"), ids = stage.scene.nodes.map(\.id)
+            for _ in 0..<2 {
+                try stage.set("away", .bool(true))
+                XCTAssertEqual(stage.scene.nodes.map(\.id), ["first", "last"])
+                try stage.set("away", .bool(false))
+                XCTAssertEqual(stage.scene.nodes.map(\.id), ids)
+                XCTAssertTrue(stage.scene.node("node") === node)
+            }
+        }
+    }
+
+    func testANodeHiddenAtFirstAppears() throws {
+        let stage = try SceneStage(nodes: "Mesh(.box).body3d(.static).hidden(away).id(\"node\")", states: "state away = true")
+        XCTAssertNil(stage.scene.node("node"))
+        try stage.set("away", .bool(false))
+        stage.step()
+        XCTAssertTrue(try stage.node("node").hasBounds)
+        XCTAssertEqual(stage.scene.pick(origin: F3(0, 5, 0), direction: F3(0, -1, 0))?.id, "node")
+    }
+
     func testChangedTreesMatchFreshOnes() throws {
         for seed in 1...6 {
             var dice = Dice(state: UInt64(seed)), next = 12, lift = 0, items: [Item] = []
