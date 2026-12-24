@@ -56,7 +56,7 @@ impl Kept {
     }
 
     fn keep(&mut self, id: Id, size: f32, place: Bounds<DevicePixels>, pixels: Vec<u8>) -> (Bounds<DevicePixels>, Rc<[u8]>) {
-        if let Some(known) = self.pictures.iter_mut().find(|known| known.id == id && known.place == place && *known.pixels == *pixels) {
+        if let Some(known) = self.pictures.iter_mut().find(|known| known.id == id && known.place == place) {
             (known.smallest, known.largest, known.used) = (known.smallest.min(size), known.largest.max(size), self.frame);
             return (place, Rc::clone(&known.pixels));
         }
