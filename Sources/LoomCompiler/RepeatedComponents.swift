@@ -76,12 +76,12 @@ struct RepeatedComponents {
 }
 
 extension Codegen {
-    mutating func componentViews(_ component: ComponentAST, _ calling: [Int], _ scope: Scope) throws -> [Int32] {
+    mutating func componentViews(_ component: ComponentAST, _ scope: Scope) throws -> [Int32] {
         let place = SourcePlace(module: scope.module, offset: component.loc.offset)
         let isLargeEnough = repeats.largest[place].map { $0 >= RepeatedComponents.smallestReused } ?? true
         guard isLargeEnough, !in3D, scope.componentSlots == nil, let use = componentUse(component, place, scope) else {
             let count = nodes.count
-            let out = try viewsSharingArguments(component, calling, scope)
+            let out = try viewsSharingArguments(component, scope)
             noteSize(nodes.count - count, of: place)
             return out
         }
@@ -92,7 +92,7 @@ extension Codegen {
         }
         let start = nodes.count, firstCall = recorder.symbols.calls.count, firstSite = recorder.nodeSites.count
         let expansionsBefore = expansions, unique = uniqueCount, hadPanels = panel3D, viewNames = branches.viewNameCount
-        let out = try viewsSharingArguments(component, calling, scope)
+        let out = try viewsSharingArguments(component, scope)
         noteSize(nodes.count - start, of: place)
         if case .some(.none) = known { return out }
         let isPlain = unique == uniqueCount && hadPanels == panel3D

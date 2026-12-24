@@ -200,6 +200,7 @@ extension Codegen {
             try countExpansion("inline for", loc)
             let inner = Scope(parent: scope)
             inner.params[item] = (element, origin)
+            noteCost(of: element, origin, as: item, in: inner)
             if let elementType { inner.localTypes[item] = elementType }
             if let index { inner.bindConstant(index, .int(position)) }
             unrolling += 1

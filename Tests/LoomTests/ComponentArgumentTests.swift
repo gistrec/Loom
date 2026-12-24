@@ -86,6 +86,7 @@ final class ComponentArgumentTests: XCTestCase {
         XCTAssertEqual(try calls("Card(d: info(n))", line + "component Box() { VStack { content } }\ncomponent Card(d) { VStack { Text(d.name) Box() { Line(e: d) Text(d.name) } } }"), 1)
         XCTAssertEqual(try calls("Card(d: info(n))", line + "component Box(m) { VStack { slot top(m) } }\ncomponent Card(d) { VStack { Text(d.name) Box(m: 1) { slot top(k) { Text(d.name + str(k)) Line(e: d) } } } }"), 1)
         XCTAssertEqual(try calls("VStack { for item in items { Line(e: info(item)) } }", line), 2)
+        XCTAssertEqual(try calls("Page(parts: [[\"n\": n], [\"n\": other]])", line + "component Page(parts) { VStack { inline for part in parts { Line(e: info(part.n)) } } }"), 2)
         XCTAssertEqual(try calls("Line(e: info(n)).padding(4).id(\"line\")", line), 1)
         XCTAssertEqual(try calls("Line()", "component Line(e = info(2)) { HStack { Text(e.name) Text(str(e.size)) } }"), 1)
         XCTAssertEqual(try calls("VStack { let m = info(n)\nLine(e: [...m, \"size\": load(m.size)]) }", line), 1)
@@ -120,6 +121,10 @@ final class ComponentArgumentTests: XCTestCase {
             let source = Self.header + "func twice(x) = x * 2\nfunc lucky(x) = load(x) + random(x)\nfunc pair(x) = [load(x), 1]\n" + row + "Row(d: \(argument))"
             guard let document = try? LoomCompiler.compile(source) else { continue }
             XCTAssertFalse(document.nodes.contains { $0.kind == .bind }, argument)
+        }
+        for body in ["Box() { slot top(k) { Row(d: load(k)) } }", "VStack { inline for k in [random(n), 1] { Row(d: load(k)) } }", "VStack { let pick = x => random(x)\nRow(d: load(pick(n))) }"] {
+            let document = try LoomCompiler.compile(Self.header + row + "component Box() { VStack { slot top(random(n)) } }\n" + body)
+            XCTAssertFalse(document.nodes.contains { $0.kind == .bind }, body)
         }
         let once = "component Row(d) { HStack { Text(str(d)) } }\n"
         XCTAssertFalse(try LoomCompiler.compile(Self.header + once + "Row(d: load(n))").nodes.contains { $0.kind == .bind })

@@ -358,7 +358,8 @@ final class Scope {
     var params: [String: (ExprAST, Scope)] = [:]
     var emittedParams: [String: EmittedParam] = [:]
     var boundArguments: [String: Int32] = [:]
-    var passesCalls: Bool
+    var argumentCosts: [String: ArgumentCost] = [:]
+    var hasArgumentCosts: Bool
     var keptInstructions = 0
     var valueNumbers: [String: Int32] = [:]
     var knownLocals: [String: Int32]?
@@ -379,7 +380,7 @@ final class Scope {
         self.module = parent?.module ?? module
         self.inComponent = parent?.inComponent ?? inComponent
         self.localCount = parent?.localCount ?? 0
-        self.passesCalls = parent?.passesCalls ?? false
+        self.hasArgumentCosts = parent?.hasArgumentCosts ?? false
         self.depth = (parent?.depth ?? 0) + (reads == nil ? 1 : 0)
         self.reads = reads
     }
@@ -1069,6 +1070,7 @@ struct Codegen {
                     guard scope.depth < 128 else { throw error("too many closure bindings", l) }
                     let binding = Scope(parent: inner)
                     binding.params[name] = (closure.expression, closure.scope)
+                    noteCost(of: closure.expression, closure.scope, as: name, in: binding)
                     binding.lets.insert(name)
                     out += try views(Array(list[(i + 1)...]), binding)
                     return out
@@ -1685,7 +1687,6 @@ struct Codegen {
             named[index] = arg
         }
         inner.params.reserveCapacity(comp.params.count)
-        var calling: [Int] = []
         for (index, (pname, def)) in comp.params.enumerated() {
             let type = comp.paramTypes[pname]
             var value: ExprAST?
@@ -1702,16 +1703,17 @@ struct Codegen {
             if let v = value {
                 if let type { try requireType(v, type, scope: scope, loc: valueLoc) }
                 inner.params[pname] = (v, scope)
-                if reachesCall(v, scope) { calling.append(index) }
+                noteCost(of: v, scope, as: pname, in: inner)
             } else if let d = def {
                 let defaults = inner.defaultArgumentScope(for: d)
                 if let type { try requireType(d, type, scope: defaults, loc: loc) }
                 if !defaults.params.isEmpty {
                     try work.spend(comp.params.count, at: loc, in: scope.module)
-                    defaults.passesCalls = !calling.isEmpty
+                    defaults.argumentCosts = inner.argumentCosts
+                    defaults.hasArgumentCosts = inner.hasArgumentCosts
                 }
                 inner.params[pname] = (d, defaults)
-                if reachesCall(d, defaults) { calling.append(index) }
+                noteCost(of: d, defaults, as: pname, in: inner)
             } else {
                 throw error("missing argument \(pname) for \(comp.name)", loc)
             }
@@ -1721,7 +1723,7 @@ struct Codegen {
         if module == 0 { inner.caller = scope }
         guard positionalIndex == positional.count else { throw error("too many arguments for \(comp.name)", positional[positionalIndex].loc ?? loc) }
         if let children { inner.componentSlots = try ComponentSlots(children, scope: scope, loc: loc, work: work) }
-        var out = try componentViews(comp, calling, inner)
+        var out = try componentViews(comp, inner)
         if let slots = inner.componentSlots, let name = slots.unused.sorted().first(where: { unrolling == 0 || !Codegen.declaresSlot($0, in: comp.body, work) }) {
             throw error("unknown slot \(name) for \(comp.name)", slots.bindings[name]?.loc ?? loc)
         }

@@ -5,7 +5,7 @@ struct ArgumentReads {
     var count = 0
 }
 
-private struct ArgumentCost {
+struct ArgumentCost {
     static let least = 64
     static let longest = 1024
     static let repeated = 64
@@ -14,49 +14,51 @@ private struct ArgumentCost {
     var parts = 0
     var steps = 0
     var callsFunction = false
+    var isRepeatable = true
 }
 
 extension Codegen {
-    mutating func viewsSharingArguments(_ component: ComponentAST, _ calling: [Int], _ scope: Scope) throws -> [Int32] {
+    mutating func viewsSharingArguments(_ component: ComponentAST, _ scope: Scope) throws -> [Int32] {
         let locals = scope.localCount
-        let bound = try bindArguments(calling, of: component, module: scope.module, in: scope)
+        let bound = try bindArguments(of: component, in: scope)
         let out = try views(component.body, scope)
         guard !bound.isEmpty, !out.isEmpty else { return out }
         return [add(Node(kind: .bind, props: bound, children: out, locals: UInt8(clamping: locals)))]
     }
 
-    private mutating func bindArguments(_ calling: [Int], of component: ComponentAST, module: Int, in inner: Scope) throws -> [Prop] {
-        inner.passesCalls = !calling.isEmpty
-        guard !calling.isEmpty, bindsArguments, unrolling == 0, !in3D else { return [] }
-        let reads = componentReads(component, module: module)
+    private mutating func bindArguments(of component: ComponentAST, in scope: Scope) throws -> [Prop] {
+        guard !scope.argumentCosts.isEmpty, bindsArguments, !in3D,
+              scope.argumentCosts.values.contains(where: { $0.isRepeatable && $0.callsFunction }) else { return [] }
+        let reads = componentReads(component, module: scope.module)
         var props: [Prop] = []
-        for index in calling where index < reads.count {
-            let name = component.params[index].0, read = reads[index]
-            guard read.isSure, read.count > 1,
-                  let (argument, origin) = inner.params[name], inner.localCount < Self.maxLocals, props.count < 64 else { continue }
-            var cost = ArgumentCost()
-            guard measure(argument, origin, &cost), cost.callsFunction, cost.steps * (read.count - 1) >= ArgumentCost.least, !isLiteral(argument, origin) else { continue }
+        for (index, (name, _)) in component.params.enumerated() where index < reads.count {
+            guard reads[index].isSure, let cost = scope.argumentCosts[name], cost.isRepeatable, cost.callsFunction,
+                  cost.steps * (reads[index].count - 1) >= ArgumentCost.least, scope.localCount < Self.maxLocals, props.count < 64,
+                  let (argument, origin) = scope.params[name], !isLiteral(argument, origin) else { continue }
             let value = try propValue(argument, origin)
             if case .constant = value { continue }
             props.append(Prop(.items, value))
-            inner.boundArguments[name] = inner.localCount
-            inner.valueNumbers[name] = nil
-            inner.localCount += 1
+            scope.boundArguments[name] = scope.localCount
+            scope.valueNumbers[name] = nil
+            scope.argumentCosts[name] = nil
+            scope.localCount += 1
         }
         hasBoundArguments = hasBoundArguments || !props.isEmpty
-        inner.passesCalls = props.count < calling.count
+        scope.hasArgumentCosts = !scope.argumentCosts.isEmpty
         return props
     }
 
-    func reachesCall(_ argument: ExprAST, _ scope: Scope) -> Bool {
+    mutating func noteCost(of argument: ExprAST, _ origin: Scope, as name: String, in scope: Scope) {
         switch argument {
-        case .literal, .enumCase, .binding: return false
-        case let .field(base, _, _): return reachesCall(base, scope)
-        case let .ident(name, _):
-            guard scope.passesCalls, boundArgument(name, in: scope) == nil, let (argument, origin) = scope.lookupParam(name) else { return false }
-            return reachesCall(argument, origin)
-        default: return containsCall(argument)
+        case .literal, .enumCase, .binding: return
+        case .ident where !origin.hasArgumentCosts: return
+        default: guard origin.hasArgumentCosts || containsCall(argument) else { return }
         }
+        var cost = ArgumentCost()
+        cost.isRepeatable = measure(argument, origin, &cost)
+        guard cost.callsFunction || !cost.isRepeatable else { return }
+        scope.argumentCosts[name] = cost
+        scope.hasArgumentCosts = true
     }
 
     func boundArgument(_ name: String, in scope: Scope) -> Int32? {
@@ -67,8 +69,8 @@ extension Codegen {
     private func containsCall(_ e: ExprAST) -> Bool {
         work.add(1)
         switch e {
-        case .call: return true
-        case .literal, .enumCase, .ident, .binding, .lambda, .awaitCall: return false
+        case .call, .lambda, .awaitCall: return true
+        case .literal, .enumCase, .ident, .binding: return false
         case let .list(items), let .interpolation(items): return items.contains(where: containsCall)
         case let .record(fields): return fields.contains { containsCall($0.1) }
         case let .unary(_, x), let .field(x, _, _): return containsCall(x)
@@ -93,9 +95,10 @@ extension Codegen {
         case .literal, .enumCase: return true
         case .binding, .awaitCall: return false
         case let .ident(name, _):
-            if boundArgument(name, in: scope) != nil { return true }
-            guard let (argument, origin) = scope.lookupParam(name) else { return true }
-            return measure(argument, origin, &cost)
+            guard scope.hasArgumentCosts, case let .parameter(_, _, owner)? = scope.lookupReference(name), let known = owner.argumentCosts[name] else { return true }
+            cost.steps += known.steps
+            cost.callsFunction = cost.callsFunction || known.callsFunction
+            return known.isRepeatable
         case let .list(items), let .interpolation(items):
             for item in items { guard measure(item, scope, &cost) else { return false } }
             return true
