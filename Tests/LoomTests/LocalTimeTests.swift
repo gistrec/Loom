@@ -68,13 +68,7 @@ final class LocalTimeTests: XCTestCase {
         XCTAssertEqual(parts["tzOffset"], .int(zone.secondsFromGMT(for: date)))
     }
 
-    func testNearlyWholeSecondsSurvey() {
-        var different = 0
-        for index in 0..<1_000 {
-            let time = Double(1_766_534_400 + index * 7_919).nextDown
-            let date = Date(timeIntervalSince1970: time)
-            if LocalTime(date, offset: 0) != LocalTime(date, calendar: calendar(LoomDate.utc)) { different += 1 }
-        }
-        print("SURVEY nearly whole seconds: \(different) of 1000 differ")
+    func testNearlyWholeSecondsMatchTheCalendar() {
+        check((0..<1_000).map { Double(1_766_534_400 + $0 * 7_919).nextDown }, in: LoomDate.utc)
     }
 }
