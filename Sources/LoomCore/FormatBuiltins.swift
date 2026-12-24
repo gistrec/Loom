@@ -358,14 +358,14 @@ public enum LoomLocaleFormatters {
         return (found.decimal, found.grouping)
     }
 
-    private static let partsShape = LoomShape.builder(["year", "month", "day", "hour", "minute", "second", "weekday", "dayOfYear", "tzOffset"])
+    private static let partsShape = LoomShape.builder(["day", "dayOfYear", "hour", "minute", "month", "second", "tzOffset", "weekday", "year"])
 
     static func parts(of date: Date, timeZone: TimeZone) -> Value {
         let offset = timeZone.secondsFromGMT(for: date)
         let time = LocalTime(date, offset: offset) ?? LocalTime(date, calendar: gregorian(in: timeZone))
         return partsShape.make([
-            .int(time.year), .int(time.month), .int(time.day), .int(time.hour), .int(time.minute), .int(time.second),
-            .int(time.weekday), .int(time.dayOfYear), .int(offset),
+            .int(time.day), .int(time.dayOfYear), .int(time.hour), .int(time.minute), .int(time.month), .int(time.second),
+            .int(offset), .int(time.weekday), .int(time.year),
         ])
     }
 
