@@ -79,7 +79,6 @@ final class LoomPreparedDocument {
     fileprivate let exprCount: Int
     fileprivate var speculative: [CachedKernel?] = []
     fileprivate var plain: [Int: CachedKernel] = [:]
-    fileprivate var loops: [Int: (template: KLoop, speculates: Bool)] = [:]
     fileprivate var bytes = 0
     fileprivate var lastUse: UInt64 = 0
     fileprivate var evicted = false
@@ -110,14 +109,6 @@ final class LoomPreparedDocument {
 
     func cachedKernel(_ index: Int, speculate: Bool) -> CachedKernel? {
         LoomDocumentCache.registry.cachedKernel(self, index, speculate: speculate)
-    }
-
-    func loop(_ action: Int) -> (template: KLoop, speculates: Bool)? {
-        LoomDocumentCache.registry.loop(self, action)
-    }
-
-    func publish(_ loop: KLoop, at action: Int, speculates: Bool) {
-        LoomDocumentCache.registry.publish(self, loop.template(), at: action, speculates: speculates)
     }
 
     func kernel(_ index: Int, _ exprs: [Expr], speculate: Bool) -> Kernel? {
@@ -249,7 +240,6 @@ public enum LoomDocumentCache {
                 entry.prepared.bytes = 0
                 entry.prepared.speculative = []
                 entry.prepared.plain = [:]
-                entry.prepared.loops = [:]
             }
 
             mutating func removeAll() {
@@ -329,25 +319,6 @@ public enum LoomDocumentCache {
                 state.touch(prepared)
             }
             return found
-        }
-
-        func loop(_ prepared: LoomPreparedDocument, _ action: Int) -> (template: KLoop, speculates: Bool)? {
-            lock.lock()
-            defer { lock.unlock() }
-            return prepared.loops[action]
-        }
-
-        func publish(_ prepared: LoomPreparedDocument, _ loop: KLoop, at action: Int, speculates: Bool) {
-            lock.lock()
-            defer { lock.unlock() }
-            let known = prepared.loops[action]
-            guard !prepared.evicted, known == nil || (known?.speculates == true && !speculates) else { return }
-            prepared.loops[action] = (loop, speculates)
-            let size = loop.retainedBytes - (known?.template.retainedBytes ?? 0)
-            prepared.bytes += size
-            state.bytes += size
-            state.touch(prepared)
-            state.trim(keeping: prepared.key)
         }
 
         func publish(_ prepared: LoomPreparedDocument, _ index: Int, speculate: Bool, _ kernel: LoomPreparedDocument.CachedKernel) {
