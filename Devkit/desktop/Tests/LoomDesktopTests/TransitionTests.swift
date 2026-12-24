@@ -363,6 +363,94 @@ final class TransitionTests: XCTestCase {
         XCTAssertEqual(stage.draw(2), [])
     }
 
+    func testAPlainViewFadesInAndOutWithAnAnimatedUpdate() throws {
+        for structural in [false, true] {
+            let stage = try box("")
+            if structural { stage.session.structuralAnimation = 1 }
+            let animated = structural ? 0 : 1.0
+            stage.draw(0)
+            XCTAssertEqual(stage.draw(1, on: true, animated: animated), [])
+            XCTAssertNotNil(stage.wake)
+            check(stage.draw(1.5), ("enters", 0.5, 0.6846, 1, 0, 0))
+            XCTAssertEqual(stage.draw(2.1), [Drawn(name: "a", alpha: 1, rect: full)])
+            XCTAssertNil(stage.wake)
+            XCTAssertEqual(stage.draw(3, on: false, animated: animated).map(\.alpha), [1])
+            check(stage.draw(3.25), ("leaves", 0.25, 0.75, 1, 0, 0))
+            XCTAssertEqual(stage.draw(4), [])
+            XCTAssertNil(stage.wake)
+        }
+    }
+
+    func testAPlainViewIsOnTheScreenHalfwayThroughItsFade() throws {
+        func shot(_ on: Bool, _ opacity: String = "", _ times: Double...) throws -> Data {
+            let stage = try PaintStage("state on = \(on)\nZStack { Rect().fill(\"#ffffff\").fillWidth().fillHeight() if on { Rect().fill(\"#2f7cf6\").frame(width: 120, height: 80)\(opacity) } }.fillWidth().fillHeight()")
+            stage.session.structuralAnimation = 1
+            stage.session.flushed = { [transitions = stage.painter.transitions] in transitions.flushed($0, animation: $1) }
+            stage.painter.follow(stage.session)
+            stage.before = { if $0 == 1 { stage.session.runtime.set("on", .bool(!on)) } }
+            defer { stage.before = nil }
+            return try times.isEmpty ? stage.shot(0) : stage.shot(times[0], times[1], times[2])
+        }
+        let shown = try shot(true), empty = try shot(false), half = try shot(true, ".opacity(0.5)")
+        XCTAssertEqual(try shot(true, "", 0, 1, 1.5), half)
+        XCTAssertEqual(try shot(true, "", 0, 1, 2), empty)
+        XCTAssertEqual(try shot(false, "", 0, 1, 2), shown)
+        let entering = try shot(false, "", 0, 1, 1.5)
+        for other in [shown, empty, half] { XCTAssertNotEqual(entering, other) }
+    }
+
+    func testAPlainViewAppearsAndGoesAtOnceWithoutAnAnimatedUpdate() throws {
+        let stage = try box("")
+        stage.draw(0)
+        XCTAssertEqual(stage.draw(1, on: true), [Drawn(name: "a", alpha: 1, rect: full)])
+        XCTAssertNil(stage.wake)
+        XCTAssertEqual(stage.draw(2, on: false), [])
+        XCTAssertNil(stage.wake)
+    }
+
+    func testANewBranchFadesOnceAndTheSiblingsStayOpaque() throws {
+        let stage = try Stage("""
+        state on = false
+        VStack(alignment: .leading, spacing: 0) {
+            Image("a").frame(width: 40, height: 40)
+            if on { VStack(spacing: 0) { Image("b").frame(width: 40, height: 40); if on { Image("c").frame(width: 40, height: 40) } } }
+        }.fillWidth().fillHeight()
+        """)
+        stage.draw(0)
+        stage.draw(1, on: true, animated: 1)
+        let entering = stage.draw(1.5)
+        XCTAssertEqual(entering.map(\.name), ["a", "b", "c"])
+        for (shown, expected) in zip(entering.map(\.alpha), [1, 0.6846, 0.6846]) { XCTAssertEqual(shown, expected, accuracy: 0.002) }
+        stage.draw(3, on: false, animated: 1)
+        XCTAssertEqual(stage.draw(3.5).map(\.name), ["a", "b", "c"])
+        XCTAssertNotNil(stage.wake)
+        XCTAssertEqual(stage.draw(4).map(\.name), ["a"])
+    }
+
+    func testAQuietContainerTurnsTheFadeOfPlainViewsOff() throws {
+        for (container, transition) in [("", ".transition(\"none\")"), (".transition(\"none\")", "")] {
+            let stage = try Stage("state on = false\nZStack(alignment: .topLeading) { ZStack { if on { Image(\"a\").frame(width: 40, height: 40)\(transition) } }\(container) }.fillWidth().fillHeight()")
+            stage.draw(0)
+            XCTAssertEqual(stage.draw(1, on: true, animated: 1).map(\.alpha), [1], container)
+            XCTAssertNil(stage.wake, container)
+        }
+    }
+
+    func testPlainViewsOutOfSightAskForNoFrame() throws {
+        let stage = try Stage("""
+        state on = false
+        ScrollView { VStack(alignment: .leading, spacing: 0) {
+            Rect().frame(width: 40, height: 400)
+            if on { Image("a").frame(width: 40, height: 40) }
+        } }.fillWidth().fillHeight()
+        """)
+        stage.draw(0)
+        for (time, on) in [(1.0, true), (2, false)] {
+            stage.draw(time, on: on, animated: 1)
+            XCTAssertTrue(stage.painter.transitions.isEmpty)
+        }
+    }
+
     func testAFixtureShowsItsLastStateAtOnce() throws {
         let stage = try box(fades)
         stage.painter.isFixture = true

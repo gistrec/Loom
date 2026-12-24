@@ -102,6 +102,23 @@ final class MatchedGeometryTests: XCTestCase {
         check(try look(stage).frame, 0, 0, 80, 60)
     }
 
+    func testAMovingViewInANewContainerStaysOpaqueWhileTheOthersFade() throws {
+        let body = "if on { ZStack(alignment: .topLeading) { Image(\"new\").frame(width: 80, height: 60).matchedGeometry(\"m\"); Image(\"plain\").frame(width: 20, height: 20) } } else { Image(\"old\").frame(width: 40, height: 20).matchedGeometry(\"m\") }"
+        let stage = try stage(body, settings: "meta structuralAnimation = 1")
+        var alphas: [String: Double] = [:]
+        stage.painter.art = { name, canvas, _ in
+            alphas[name] = canvas.alpha
+            return true
+        }
+        _ = stage.frame(0)
+        _ = change(stage, at: 1)
+        alphas = [:]
+        _ = stage.frame(1.5)
+        XCTAssertEqual(alphas.keys.sorted(), ["new", "plain"])
+        XCTAssertEqual(alphas["new"] ?? 0, 1, accuracy: 0.002)
+        XCTAssertEqual(alphas["plain"] ?? 0, 0.6846, accuracy: 0.002)
+    }
+
     func testNothingMovesWhileTheOldViewStaysOrWithAnotherName() throws {
         for (old, new) in [("Rect().frame(width: 40, height: 20).matchedGeometry(\"m\")", "m"), ("if !on { Rect().frame(width: 40, height: 20).matchedGeometry(\"m\") }", "n"), ("if !on { Rect().frame(width: 40, height: 20).matchedGeometry(\"\") }", "")] {
             let stage = try stage("\(old)\nif on { Rect().frame(width: 80, height: 60).matchedGeometry(\"\(new)\").animation(\"linear\", duration: 1).id(\"new\") }")

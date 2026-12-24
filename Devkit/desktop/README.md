@@ -205,7 +205,9 @@ Empty ranges draw nothing. Bounds that are not whole numbers or lie outside ±1,
 
 `.transition(...)` plays every kind, curve and offset with the timing of LoomUI, also with Reduce Motion. A removed view is drawn in its old place, or on its way out, until its exit ends, without taking input or space in the layout.
 
-Not played: sides with `blur` or `below`, and views in lazy lists. They appear and go at once. An animated update doesn't fade views without a transition.
+A view without a transition that an `if` or a `for` adds or removes fades with an animated update: over the time of `withAnimation` or `structuralAnimation`, eased out when it appears and linear when it goes. `transition("none")` turns this off. What a new view brings with it fades together with it. A view outside the visible part of its `ScrollView` appears and goes at once.
+
+Not played: sides with `blur` or `below`, and views in lazy lists. They appear and go at once.
 
 ## Telegram screens
 

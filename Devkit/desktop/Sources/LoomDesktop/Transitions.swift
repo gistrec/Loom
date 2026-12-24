@@ -12,6 +12,19 @@ extension Document {
         }
         return found
     }
+
+    fileprivate var arrivingNodes: [Bool] {
+        var found = nodes.map { node in !node.kind.isTransparent && node.props.contains { $0.key == .transition } }
+        var visited = [Bool](repeating: false, count: nodes.count)
+        func visit(_ children: NodeChildren) {
+            for child in children.map(Int.init) where !visited[child] {
+                visited[child] = true
+                if nodes[child].kind.isTransparent { visit(nodes[child].children) } else { found[child] = true }
+            }
+        }
+        for node in nodes where node.kind == .conditional || node.kind == .forEach { visit(node.children) }
+        return found
+    }
 }
 
 final class Transitions {
@@ -76,13 +89,15 @@ final class Transitions {
     var quiet = false
     private var time = 0.0
     private var screen: (size: CGSize, scale: CGFloat)?
+    private let declares: Bool
 
     init(_ document: Document) {
-        (nodes, paths) = document.uses(.transition) ? document.memoized("transitionNodes") {
-            let own = document.nodes.map { node in !node.kind.isTransparent && node.props.contains { $0.key == .transition } }
+        (nodes, paths) = document.memoized("arrivingNodes") {
+            let own = document.arrivingNodes
             return own.contains(true) ? (own, document.paths(to: own)) : ([], [])
-        } : ([], [])
+        }
         swaps = document.containerTransitionNodes
+        declares = document.uses(.transition)
     }
 
     var isEmpty: Bool { moving.isEmpty }
@@ -91,7 +106,7 @@ final class Transitions {
         guard !nodes.isEmpty else { return }
         changed = changed || result.needsLayout || !result.removed.isEmpty
         self.animation = max(self.animation, animation)
-        removals += result.removed.map { (root: $0, animation: animation) }
+        if animation > 0 || declares { removals += result.removed.map { (root: $0, animation: animation) } }
     }
 
     func begin(_ root: Element, size: CGSize, scale: CGFloat, at time: Double, rests: Bool, order: (Element) -> [Element]) {
@@ -143,17 +158,44 @@ final class Transitions {
         side.name != "none" && side.blurRadius == nil && !side.sinksBelowSiblings
     }
 
+    private static let stacks: Set<NodeKind> = [.vstack, .hstack, .zstack, .grid, .wrap, .fits, .list, .hlist]
+
+    private static func isSeen(_ e: Element, in host: Element) -> Bool {
+        var area = e.frame, node: Element? = host
+        while let container = node {
+            if container.kind.isScroll {
+                let start = container.scrollOffset, size = container.frame.size
+                return area.minX < start.x + size.width && area.maxX > start.x && area.minY < start.y + size.height && area.maxY > start.y
+            }
+            area.origin.x += container.frame.minX
+            area.origin.y += container.frame.minY
+            node = container.layoutParent
+        }
+        return true
+    }
+
+    private static func isQuiet(_ e: Element) -> Bool {
+        var node = e.parent
+        while let container = node {
+            if container.style.transition == "none" { return true }
+            if !container.kind.isTransparent, container.style.needsLayer || container.mayPaint { return false }
+            node = container.parent
+        }
+        return false
+    }
+
     private func scan(_ root: Element, entering: Bool, order: (Element) -> [Element]) {
         var known: [ObjectIdentifier: Place] = [:]
-        func visit(_ host: Element) {
+        func visit(_ host: Element, isNew: Bool) {
             var found: Set<ObjectIdentifier> = []
             func walk(_ e: Element) {
                 for child in e.children where paths[Int(child.node)] && !child.style.hidden && !child.isLazy && e.hostsChosenAlternative(child) {
                     if child.kind.isTransparent {
                         walk(child)
                     } else {
-                        if nodes[Int(child.node)] { found.insert(ObjectIdentifier(child)) }
-                        visit(child)
+                        let id = ObjectIdentifier(child), isListed = nodes[Int(child.node)]
+                        if isListed { found.insert(id) }
+                        visit(child, isNew: isNew || isListed && places[id]?.link !== child.link)
                     }
                 }
             }
@@ -166,11 +208,20 @@ final class Transitions {
                     leaving.removeAll { $0.element === e }
                     moving[ids[index]] = nil
                 }
-                if entering, places[ids[index]]?.link !== e.link { enter(e, in: host) }
+                if entering, places[ids[index]]?.link !== e.link {
+                    if !e.style.transition.isEmpty { enter(e, in: host) } else if !isNew, animation > 0, !Self.isQuiet(e), Self.isSeen(e, in: host) { fadeIn(e, in: host) }
+                }
             }
         }
-        if !root.style.hidden, !root.isLazy, paths[Int(root.node)] { visit(root) }
+        if !root.style.hidden, !root.isLazy, paths[Int(root.node)] { visit(root, isNew: false) }
         places = known
+    }
+
+    private func fadeIn(_ e: Element, in host: Element) {
+        guard e.style.transition.isEmpty, !e.style.hidden, !e.isLazy else { return }
+        guard e.kind.isTransparent || Self.stacks.contains(e.kind) && e.hasChildren && !e.style.needsLayer && !e.mayPaint else { return enter(e, in: host) }
+        let container = e.kind.isTransparent ? host : e
+        for child in e.children where e.hostsChosenAlternative(child) { fadeIn(child, in: container) }
     }
 
     private func enter(_ e: Element, in host: Element) {
@@ -203,6 +254,7 @@ final class Transitions {
             if e.kind.isTransparent { return e.children.forEach(visit) }
             let id = ObjectIdentifier(e)
             guard let place = places[id], place.link === e.link, let host = place.host.element, !swaps.contains(host.node),
+                  !e.style.transition.isEmpty || Self.isSeen(e, in: host),
                   let motion = departure(e, from: moving[id].flatMap { $0.link === e.link ? $0 : nil } ?? Moving(link: e.link), root: root, animation: animation) else { return }
             moving[id] = motion
             leaving.append(Leaving(element: e, host: host, followers: place.order[(place.index + 1)...]))
