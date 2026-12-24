@@ -476,9 +476,15 @@ public enum LoomStandardLibrary {
 
     private static func localDayStart(year: Int, month: Int, day: Int) -> Int? {
         guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day) else { return nil }
+        let tz = TimeZone.current
+        if year > 1582 {
+            guard let days = LoomDate.daysSince1970(year: year, month: month, day: day) else { return nil }
+            let midnight = days * 86400
+            let offset = tz.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midnight - 86400)))
+            if offset == tz.secondsFromGMT(for: Date(timeIntervalSince1970: Double(midnight + 86400))) { return midnight - offset }
+        }
         formatLock.lock()
         defer { formatLock.unlock() }
-        let tz = TimeZone.current
         if cachedLocalTimeZone != tz {
             cachedLocalTimeZone = tz
             localCalendar.timeZone = tz
