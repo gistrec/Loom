@@ -288,6 +288,7 @@ public final class Node3D {
     var bodyType: P3BodyType = .dynamic
     var driven = false { didSet { rest = .changed } }
     var rest = Rest.changed
+    var canRest = false
     var follows = false
     var navmesh = false
     var poseDirty = false
@@ -303,15 +304,6 @@ public final class Node3D {
     var liveIndex = -1
 
     init(_ element: Element) { self.element = element }
-
-    var canRest: Bool {
-        guard !moving, swaySpec == nil, attachJoint.isEmpty else { return false }
-        switch kind {
-        case .model, .terrain, .grass: return false
-        case .group: return mesh == nil
-        default: return true
-        }
-    }
 
     public var worldPosition: F3 { F3(world.columns.3.x, world.columns.3.y, world.columns.3.z) }
 
@@ -647,6 +639,7 @@ public final class Scene3DModel {
     func apply(_ n: Node3D, _ v: Value, element e: Element, initial: Bool) {
         n.spec = v
         n.rest = .changed
+        n.canRest = false
         guard case let .record(r) = v else {
             n.kind = .group
             if n.bodySpec != .null || n.jointSpec != .null {
@@ -1000,6 +993,7 @@ public final class Scene3DModel {
         if n.kind != .particles { n.particles = nil }
         if n.kind != .emitter, n.emitter != nil { n.emitter = nil; n.emitterTexture = nil; emittersDirty = true }
         if n.materialSource != oldSource { materialSourcesDirty = true }
+        n.canRest = !n.moving && sway == nil && n.attachJoint.isEmpty && n.kind != .model && n.kind != .terrain && n.kind != .grass
     }
 
     func sync(_ root: Element) -> Bool {
