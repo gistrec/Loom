@@ -254,30 +254,42 @@ extension GLTFPNG.Image {
             for y in 0..<height { draw(y, &pixels, y * width * 4) }
             return Self(width: width, height: height, pixels: pixels)
         }
+        let scale = Double(maxDimension) / Double(max(width, height))
+        let columns = max(1, Int((Double(width) * scale).rounded()))
+        let rows = max(1, Int((Double(height) * scale).rounded()))
+        if let across = halvings(width, columns), across > 0, let down = halvings(height, rows) {
+            return halved(columns, rows, across: across, down: down, row: draw)
+        }
         var pixels = [UInt8](repeating: 0, count: width * 4)
         var current = -1
-        let scale = Double(maxDimension) / Double(max(width, height))
-        let columns = Self.shares(width, max(1, Int((Double(width) * scale).rounded())))
-        let rows = Self.shares(height, max(1, Int((Double(height) * scale).rounded())))
-        var result = Self(width: columns.count, height: rows.count, pixels: [])
-        result.pixels.reserveCapacity(columns.count * rows.count * 4)
-        var line = [SIMD4<Float>](repeating: .zero, count: columns.count)
-        for row in rows {
+        let across = shares(width, columns), down = shares(height, rows)
+        var result = Self(width: columns, height: rows, pixels: [])
+        result.pixels.reserveCapacity(columns * rows * 4)
+        var line = [SIMD4<Float>](repeating: .zero, count: columns)
+        var top = 0
+        for bottom in down.ends {
             for index in line.indices { line[index] = .zero }
-            for (y, height) in row {
+            for (y, height) in down.parts[top..<bottom] {
                 if current != y {
                     draw(y, &pixels, 0)
                     current = y
                 }
-                for (x, column) in columns.enumerated() {
+                var index = 0
+                for x in 0..<columns {
                     var sum = line[x]
-                    for (source, width) in column {
-                        let pixel = SIMD4(pixels[source * 4], pixels[source * 4 + 1], pixels[source * 4 + 2], pixels[source * 4 + 3])
+                    let end = across.ends[x]
+                    while index < end {
+                        let (source, width) = across.parts[index]
+                        let at = source &* 4
+                        precondition(at >= 0 && at < pixels.count - 3)
+                        let pixel = SIMD4(pixels[at], pixels[at &+ 1], pixels[at &+ 2], pixels[at &+ 3])
                         sum += SIMD4<Float>(pixel) * width * height
+                        index += 1
                     }
                     line[x] = sum
                 }
             }
+            top = bottom
             for sum in line {
                 for channel in 0..<4 {
                     let whole = Int(sum[channel]), level = sum[channel] - Float(whole) >= 0.5 ? whole + 1 : whole
@@ -288,14 +300,74 @@ extension GLTFPNG.Image {
         return result
     }
 
-    private static func shares(_ source: Int, _ target: Int) -> [[(Int, Float)]] {
-        let step = Double(source) / Double(target)
-        return (0..<target).map { index in
-            let from = Double(index) * step
-            let to = min(Double(source), Double(index + 1) * step)
-            return (Int(from)..<max(Int(from) + 1, min(source, Int(to.rounded(.up))))).map { place in
-                (place, Float((min(to, Double(place + 1)) - max(from, Double(place))) / step))
+    private static func halvings(_ source: Int, _ target: Int) -> Int? {
+        let count = source / target
+        guard count * target == source, count <= 256, count.nonzeroBitCount == 1 else { return nil }
+        return count.trailingZeroBitCount
+    }
+
+    private static func halved(_ columns: Int, _ rows: Int, across: Int, down: Int, row draw: (Int, inout [UInt8], Int) -> Void) -> Self {
+        let lanes: UInt64 = 0x00FF_00FF_00FF_00FF, levels = SIMD2<UInt64>(repeating: 0x0000_00FF_0000_00FF)
+        let shift = SIMD2(repeating: UInt64(across + down))
+        let half = SIMD2(repeating: (0x0000_0001_0000_0001 as UInt64) << UInt64(across + down - 1))
+        let words = 1 << (across - 1), lastRow = 1 << down - 1
+        var line = [UInt8](repeating: 0, count: columns << across * 4)
+        var sums = [SIMD2<UInt64>](repeating: .zero, count: columns)
+        var result = Self(width: columns, height: rows, pixels: [UInt8](repeating: 0, count: columns * rows * 4))
+        var target = 0
+        for y in 0..<(rows << down) {
+            draw(y, &line, 0)
+            var source = 0
+            for column in 0..<columns {
+                var even: UInt64 = 0, odd: UInt64 = 0
+                for _ in 0..<words {
+                    let pair = word(line, source)
+                    even &+= pair & lanes
+                    odd &+= pair &>> 8 & lanes
+                    source &+= 8
+                }
+                sums[column] &+= SIMD2(joined(even), joined(odd))
+            }
+            guard y & lastRow == lastRow else { continue }
+            for column in 0..<columns {
+                let level = (sums[column] &+ half) &>> shift & levels
+                let color = level.x | level.y &<< 8
+                let pixel = UInt32(truncatingIfNeeded: color | color &>> 16)
+                precondition(target >= 0 && target < result.pixels.count - 3)
+                for index in 0..<4 { result.pixels[target &+ index] = UInt8(truncatingIfNeeded: pixel &>> UInt32(index &* 8)) }
+                target += 4
+                sums[column] = .zero
             }
         }
+        return result
+    }
+
+    @inline(__always)
+    private static func word(_ bytes: [UInt8], _ start: Int) -> UInt64 {
+        precondition(start >= 0 && start < bytes.count - 7)
+        func byte(_ index: Int) -> UInt64 { UInt64(bytes[start &+ index]) &<< UInt64(index &* 8) }
+        return byte(0) | byte(1) | byte(2) | byte(3) | byte(4) | byte(5) | byte(6) | byte(7)
+    }
+
+    @inline(__always)
+    private static func joined(_ lanes: UInt64) -> UInt64 {
+        let sum = lanes &+ lanes &>> 32
+        return sum & 0xFFFF | (sum & 0xFFFF_0000) &<< 16
+    }
+
+    private static func shares(_ source: Int, _ target: Int) -> (ends: [Int], parts: [(Int, Float)]) {
+        let step = Double(source) / Double(target)
+        var ends: [Int] = [], parts: [(Int, Float)] = []
+        ends.reserveCapacity(target)
+        parts.reserveCapacity(source + target)
+        for index in 0..<target {
+            let from = Double(index) * step
+            let to = min(Double(source), Double(index + 1) * step)
+            for place in Int(from)..<max(Int(from) + 1, min(source, Int(to.rounded(.up)))) {
+                parts.append((place, Float((min(to, Double(place + 1)) - max(from, Double(place))) / step)))
+            }
+            ends.append(parts.count)
+        }
+        return (ends, parts)
     }
 }

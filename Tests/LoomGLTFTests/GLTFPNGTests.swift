@@ -161,6 +161,52 @@ final class GLTFPNGTests: XCTestCase {
         }
     }
 
+    private func weightedAverage(_ image: GLTFPNG.Image, _ limit: Int) -> [UInt8] {
+        let scale = Double(limit) / Double(max(image.width, image.height))
+        func shares(_ source: Int) -> [[(Int, Float)]] {
+            let target = max(1, Int((Double(source) * scale).rounded())), step = Double(source) / Double(target)
+            return (0..<target).map { index in
+                let from = Double(index) * step, to = min(Double(source), Double(index + 1) * step)
+                return (Int(from)..<max(Int(from) + 1, min(source, Int(to.rounded(.up))))).map { ($0, Float((min(to, Double($0 + 1)) - max(from, Double($0))) / step)) }
+            }
+        }
+        let columns = shares(image.width)
+        return shares(image.height).flatMap { row in
+            columns.flatMap { column in
+                (0..<4).map { channel -> UInt8 in
+                    var sum: Float = 0
+                    for (y, height) in row {
+                        for (x, width) in column { sum += Float(image.pixels[(y * image.width + x) * 4 + channel]) * width * height }
+                    }
+                    return UInt8(min(255, sum.rounded()))
+                }
+            }
+        }
+    }
+
+    func testShrinkingGivesTheWeightedAverageAtEveryScale() {
+        var seed: UInt64 = 11
+        func random() -> UInt64 {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return seed >> 40
+        }
+        var sizes = [(2, 2, 1), (4, 1, 2), (1, 8, 2), (8, 4, 4), (512, 2, 2), (2, 512, 2), (256, 256, 1), (512, 512, 1), (64, 48, 16), (64, 40, 16), (48, 48, 16)]
+        for _ in 0..<60 {
+            let width = 1 + Int(random() % 40), height = 1 + Int(random() % 40)
+            sizes.append((width, height, 1 + Int(random() % UInt64(max(width, height)))))
+        }
+        for (width, height, limit) in sizes where limit < max(width, height) {
+            for kind in 0..<4 {
+                let pixels = (0..<(width * height * 4)).map { _ -> UInt8 in
+                    let value = random()
+                    return kind == 0 ? 255 : kind == 1 ? UInt8(truncatingIfNeeded: value) : kind == 2 ? 254 | UInt8(value & 1) : UInt8(value & 1)
+                }
+                let image = GLTFPNG.Image(width: width, height: height, pixels: pixels)
+                XCTAssertEqual(image.fitted(limit).pixels, weightedAverage(image, limit), "\(width) x \(height) to \(limit), \(kind)")
+            }
+        }
+    }
+
     func testLargeImagesShrinkToTheAverageOfTheirPixels() throws {
         let pixels = (0..<16).flatMap { index -> [UInt8] in [index % 4 < 2 ? 200 : 40, index < 8 ? 100 : 0, UInt8(index % 2) * 100, 255] }
         let image = GLTFPNG.Image(width: 4, height: 4, pixels: pixels)
