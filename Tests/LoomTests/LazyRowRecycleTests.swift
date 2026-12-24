@@ -1013,6 +1013,42 @@ final class LazyRowRecycleTests: XCTestCase {
         XCTAssertNil(later.renderObject)
     }
 
+    func testRowsBelowABindingReuseARowOfTheirShape() throws {
+        let source = """
+        state items = []
+        func info(it) = ["title": "row " + it.title, "badge": it.id % 2 == 1]
+        ScrollView {
+            List {
+                for it in items key it.id {
+                    let shown = info(it)
+                    HStack {
+                        Text(shown.title)
+                        if shown.badge {
+                            let mark = shown.title + "!"
+                            Text(mark)
+                            if mark != "row 5!" { Text("new") }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        let items = (0..<12).map { Value.record(["id": .int($0), "title": .string("\($0)")]) }
+        let rt = try runtime(source, state: ["items": .list(items)])
+        let rows = try list(rt)
+        let plain = try XCTUnwrap(rt.realize(rows, row: 0))
+        let badged = try XCTUnwrap(rt.realize(rows, row: 1))
+        let marked = try XCTUnwrap(rt.realize(rows, row: 5))
+        _ = rt.flush()
+        let live = rt.liveElements
+        for row in [1, 5, 0] { rt.unrealize(rows, row: row) }
+        XCTAssertTrue(try XCTUnwrap(rt.realize(rows, row: 3)) === badged)
+        XCTAssertTrue(try XCTUnwrap(rt.realize(rows, row: 2)) === plain)
+        XCTAssertTrue(try XCTUnwrap(rt.realize(rows, row: 5)) === marked)
+        _ = rt.flush()
+        XCTAssertEqual(rt.liveElements, live)
+    }
+
     func testCachedRowStructureMatchesConditionalBranchesAndPreservesLiveCount() throws {
         let source = """
         state items = []

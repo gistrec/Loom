@@ -1866,6 +1866,7 @@ public final class LoomRuntime {
     private var parkedLazyRowWindows: [ObjectIdentifier: Int] = [:]
     private var lazyRowHasConditionals: [Int32: Bool] = [:]
     private var structureProbeScope: LocalScope?
+    private var structureBindings: [Int32: (locals: Int, required: [Int32: (props: [Int], callHost: Bool)])] = [:]
     private let parkedLazyRowFloor = 16
     private var storedLazyListGeneration = 0
     public var lazyListGeneration: Int { storedLazyListGeneration }
@@ -2336,9 +2337,34 @@ public final class LoomRuntime {
         return keys
     }
 
+    private func plannedBindings(_ list: Element, node: Node) -> (locals: Int, required: [Int32: (props: [Int], callHost: Bool)]) {
+        if let cached = structureBindings[list.node] { return cached }
+        var locals = Int(node.locals) + 2
+        var required: [Int32: (props: [Int], callHost: Bool)] = [:]
+        var expressions: [Int32] = []
+        func walk(_ id: Int32) {
+            let child = nodes[Int(id)]
+            guard child.kind != .forEach else { return }
+            let first = expressions.count
+            for grandchild in child.children { walk(grandchild) }
+            if child.kind == .bind {
+                locals = max(locals, Int(child.locals) + child.props.count)
+                let props = requiredBindings(child, expressions: &expressions, from: first)
+                required[id] = (props, props.contains { if case let .expr(x) = child.props[$0].value { callsHost(x) } else { false } })
+            } else if child.kind == .conditional, case let .expr(x)? = child.prop(.condition) {
+                expressions.append(x)
+            }
+        }
+        for child in node.children { walk(child) }
+        structureBindings[list.node] = (locals, required)
+        return (locals, required)
+    }
+
     private func plannedLazyRowStructure(_ list: Element, node: Node, item: Value, index: Int) -> LazyRowStructure? {
         let base = Int(node.locals)
-        let needed = base + 2
+        let bindings = plannedBindings(list, node: node)
+        let needed = bindings.locals
+        let prepares = lazyRowResources?.bindings[ObjectIdentifier(list)] != nil
         let scope: LocalScope
         if let cached = structureProbeScope, cached.count >= needed {
             scope = cached
@@ -2350,7 +2376,9 @@ public final class LoomRuntime {
         scope.copyPrefix(from: list.scope, count: base)
         scope.set(base, item)
         scope.set(base + 1, .int(index))
+        scope.setCount(base + 2)
         defer {
+            scope.setCount(needed)
             for i in 0..<needed { scope.set(i, .null) }
         }
         var keys = LazyRowStructure.empty
@@ -2359,8 +2387,25 @@ public final class LoomRuntime {
             guard !unknown else { return }
             let child = nodes[Int(id)]
             switch child.kind {
-            case .bind, .forEach:
+            case .forEach:
                 unknown = true
+            case .bind:
+                guard trust == .app, let required = bindings.required[id], !(prepares && required.callHost) else {
+                    unknown = true
+                    return
+                }
+                let first = Int(child.locals), outer = scope.count
+                for index in required.props {
+                    scope.setCount(first + index)
+                    switch child.props[index].value {
+                    case let .expr(x): scope.set(first + index, eval(x, scope))
+                    case let .constant(value): scope.set(first + index, value)
+                    default: scope.set(first + index, .null)
+                    }
+                }
+                scope.setCount(first + child.props.count)
+                for grandchild in child.children { walk(grandchild, scope) }
+                scope.setCount(outer)
             case .conditional:
                 let cond = plannedCondition(child, scope: scope)
                 keys.append(cond)
