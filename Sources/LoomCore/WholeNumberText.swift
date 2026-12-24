@@ -54,9 +54,11 @@ struct WholeNumberStyle {
         let isGrouped = plain.count >= shortestGrouped
         var remaining = plain.count
         for digit in plain {
-            text += digits[Int(digit) - 48]
+            for byte in digits[Int(digit) - 48] { text.append(byte) }
             remaining -= 1
-            if isGrouped, remaining >= lastGroup, (remaining - lastGroup) % otherGroups == 0 { text += separator }
+            if isGrouped, remaining >= lastGroup, (remaining - lastGroup) % otherGroups == 0 {
+                for byte in separator { text.append(byte) }
+            }
         }
         if value < 0 { text += negativeSuffix }
         return String(decoding: text, as: UTF8.self)
