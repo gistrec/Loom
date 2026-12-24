@@ -27,19 +27,15 @@ struct ComponentReads {
     }
 }
 
-private struct ArgumentWork {
+private struct ArgumentCost {
     static let least = 24
-    static let limit = 4096
+    static let longest = 1024
     static let lambda = 32
     static let library = 64
 
+    var parts = 0
     var steps = 0
     var callsFunction = false
-
-    mutating func add(_ steps: Int) -> Bool {
-        self.steps += steps
-        return self.steps <= Self.limit
-    }
 }
 
 extension Codegen {
@@ -50,8 +46,8 @@ extension Codegen {
         for (name, _) in component.params {
             guard let read = reads[name], read.count > 1, read.certainty == .always || read.certainty == .unlessOverridden && !hasModifiers,
                   let (argument, origin) = inner.params[name], inner.localCount < Self.maxLocals, props.count < 64 else { continue }
-            var work = ArgumentWork()
-            guard measure(argument, origin, &work), work.callsFunction, work.steps * (read.count - 1) >= ArgumentWork.least, !isLiteral(argument, origin) else { continue }
+            var cost = ArgumentCost()
+            guard measure(argument, origin, &cost), cost.callsFunction, cost.steps * (read.count - 1) >= ArgumentCost.least, !isLiteral(argument, origin) else { continue }
             let value = try propValue(argument, origin)
             if case .constant = value { continue }
             props.append(Prop(.items, value))
@@ -91,41 +87,46 @@ extension Codegen {
         }
     }
 
-    private mutating func measure(_ e: ExprAST, _ scope: Scope, _ work: inout ArgumentWork) -> Bool {
-        guard work.add(1) else { return false }
+    private mutating func measure(_ e: ExprAST, _ scope: Scope, _ cost: inout ArgumentCost) -> Bool {
+        work.add(1)
+        cost.parts += 1
+        cost.steps += 1
+        guard cost.parts <= ArgumentCost.longest else { return false }
         switch e {
         case .literal, .enumCase: return true
         case .binding, .awaitCall: return false
         case let .ident(name, _):
             if boundArgument(name, in: scope) != nil { return true }
             guard let (argument, origin) = scope.lookupParam(name) else { return true }
-            return measure(argument, origin, &work)
+            return measure(argument, origin, &cost)
         case let .list(items), let .interpolation(items):
-            for item in items { guard measure(item, scope, &work) else { return false } }
+            for item in items { guard measure(item, scope, &cost) else { return false } }
             return true
         case let .record(fields):
-            for field in fields { guard measure(field.1, scope, &work) else { return false } }
+            for field in fields { guard measure(field.1, scope, &cost) else { return false } }
             return true
-        case let .unary(_, x), let .field(x, _, _): return measure(x, scope, &work)
-        case let .binary(_, a, b), let .index(a, b): return measure(a, scope, &work) && measure(b, scope, &work)
-        case let .ternary(c, a, b): return measure(c, scope, &work) && measure(a, scope, &work) && measure(b, scope, &work)
+        case let .unary(_, x), let .field(x, _, _): return measure(x, scope, &cost)
+        case let .binary(_, a, b), let .index(a, b): return measure(a, scope, &cost) && measure(b, scope, &cost)
+        case let .ternary(c, a, b): return measure(c, scope, &cost) && measure(a, scope, &cost) && measure(b, scope, &cost)
         case let .lambda(parameters, body, _):
-            guard work.add(ArgumentWork.lambda) else { return false }
+            cost.steps += ArgumentCost.lambda
             let inner = Scope(parent: scope)
             for parameter in parameters { inner.bindLocal(parameter) }
-            return measure(body, inner, &work)
+            return measure(body, inner, &cost)
         case let .call(name, args, _):
             guard Self.closure(named: name, in: scope) == nil else { return false }
             let symbol = modules?.symbol(name, module: scope.module) ?? name
             if let function = userFunctions[symbol] {
-                guard file.functionTypes[symbol]?.isHigherOrder != true, let steps = functionWork(function.index), work.add(steps) else { return false }
-                work.callsFunction = true
+                guard file.functionTypes[symbol]?.isHigherOrder != true, let steps = functionWork(function.index) else { return false }
+                cost.steps += steps
+                cost.callsFunction = true
             } else if name.utf8.contains(UInt8(ascii: ".")) {
-                guard LoomStandardLibrary.repeatableQueries.contains(name), work.add(ArgumentWork.library) else { return false }
+                guard LoomStandardLibrary.repeatableQueries.contains(name) else { return false }
+                cost.steps += ArgumentCost.library
             } else if EachOp.named(name) == nil || !args.contains(where: \.containsLambda) {
                 guard name == "cubicBezier" || Builtin.named(name)?.isRepeatable == true else { return false }
             }
-            for argument in args { guard measure(argument, scope, &work) else { return false } }
+            for argument in args { guard measure(argument, scope, &cost) else { return false } }
             return true
         }
     }
@@ -136,6 +137,7 @@ extension Codegen {
         var pending = [function]
         var steps = 0
         while let current = pending.popLast() {
+            work.add(exprs[Int(current)].code.count)
             for instruction in exprs[Int(current)].code {
                 steps += 1
                 let callee: Int32
@@ -145,23 +147,22 @@ extension Codegen {
                         functionSteps[function] = .some(nil)
                         return nil
                     }
-                    steps += ArgumentWork.library
+                    steps += ArgumentCost.library
                     continue
                 case let .call(fn, _) where !fn.isRepeatable:
                     functionSteps[function] = .some(nil)
                     return nil
                 case let .apply(body, _):
-                    if body == function { steps += ArgumentWork.lambda }
+                    if body == function { steps += ArgumentCost.lambda }
                     callee = body
                 case let .each(_, body, _):
-                    steps += ArgumentWork.lambda
+                    steps += ArgumentCost.lambda
                     callee = body
                 default: continue
                 }
                 if visited.insert(callee).inserted { pending.append(callee) }
             }
         }
-        steps = min(steps, ArgumentWork.limit / 2)
         functionSteps[function] = steps
         return steps
     }
@@ -179,6 +180,7 @@ extension Codegen {
     }
 
     private mutating func noteReads(_ views: [ViewAST], _ names: Set<String>, _ certainty: ArgumentReads.Certainty, isRoot: Bool, module: Int, _ reads: inout ComponentReads) {
+        work.add(views.count)
         var names = names
         let isRoot = isRoot && views.reduce(0) { if case .local = $1 { $0 } else { $0 + 1 } } == 1
         for (index, view) in views.enumerated() {
@@ -265,6 +267,7 @@ extension Codegen {
     }
 
     private func noteReads(_ e: ExprAST, _ names: Set<String>, _ certainty: ArgumentReads.Certainty, count: Int = 1, module: Int, _ reads: inout ComponentReads) {
+        work.add(1)
         func note(_ e: ExprAST, _ certainty: ArgumentReads.Certainty) {
             noteReads(e, names, certainty, count: count, module: module, &reads)
         }
