@@ -96,6 +96,13 @@ final class LoomPreparedDocument {
         LoomDocumentCache.registry.withLock { _ in speculative }
     }
 
+    func hasPlainKernel(_ index: Int) -> Bool {
+        LoomDocumentCache.registry.withLock { _ in
+            if case .built? = plain[index] { return true }
+            return false
+        }
+    }
+
     func noteAdopted() {
         LoomDocumentCache.registry.withLock { $0.hits += 1 }
     }
