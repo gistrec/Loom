@@ -548,6 +548,104 @@ final class RowLocalsTests: XCTestCase {
         }
     }
 
+    func testAReplacedItemOnlyRunsWhatReadsItsChangedFields() throws {
+        let row = """
+        for it in items key it.id {
+            VStack {
+                Text(it.name)
+                let label = it.name + "!"
+                Text(label)
+                Text("\\(it.id)")
+                if it.on { Text("on") }
+                for tag in it.tags { Text(it.name + tag) }
+                Text(str(it))
+            }
+        }
+        """
+        for source in ["VStack { \(row) }", "ScrollView { List { \(row) } }"] {
+            let document = try LoomCompiler.compile("state items = []\n" + source)
+            for trust in [LoomTrust.app, .untrusted] {
+                var items = (0..<8).map { record($0, "n\($0)", true, ["x", "y"]) }
+                let session = LoomLayoutSession(document: document, state: ["items": .list(items)], measurer: FixedMeasurer(), trust: trust, visibleRowsOnly: true)
+                func update(_ item: Value) -> Int {
+                    items[2] = item
+                    let before = session.runtime.stats.evaluations
+                    session.runtime.set("items", .list(items))
+                    _ = session.layout(in: CGSize(width: 400, height: 2_000))
+                    let fresh = LoomLayoutSession(document: document, state: ["items": .list(items)], measurer: FixedMeasurer(), trust: trust, visibleRowsOnly: true)
+                    let expected = shape(fresh.layout(in: CGSize(width: 400, height: 2_000)))
+                    let work = session.runtime.stats.evaluations - before
+                    XCTAssertEqual(shape(session.runtime.root), expected)
+                    return work
+                }
+                _ = update(record(2, "first", true, ["x", "y"]))
+                let toggled = update(record(2, "first", false, ["x", "y"]))
+                let renamed = update(record(2, "second", false, ["x", "y"]))
+                let replaced = update(record(2, "third", true, ["z", "w"]))
+                XCTAssertLessThan(toggled, renamed)
+                XCTAssertLessThan(renamed, replaced)
+            }
+        }
+    }
+
+    func testRandomSnapshotsOfWideItemsMatchAFreshRuntime() throws {
+        let row = """
+        for it, i in items key it.id {
+            VStack {
+                let shown = ["title": it.f0 + mark, "count": it.f1]
+                Text(shown.title)
+                Text("\\(shown.count) \\(i)")
+                Text(describe(it))
+                if it.f2 > 4 { Text(it.f3 + mark) } else { Text("small \\(it.f2)") }
+                for part, j in it.parts key part.id { Text("\\(part.text) \\(it.f4) \\(j)") }
+                Text(join(map(it.parts, p => p.text + it.f5), ","))
+                Rect().frame(height: 10 + it.f2).background(it.id == picked ? .accent : .card)
+            }
+        }
+        """
+        let functions = "state items = []\nstate mark = \"*\"\nstate picked = 0\nfunc describe(it) = it.f6 + mark + it.f7\n"
+        for source in ["VStack { \(row) }", "ScrollView { List { \(row) } }"] {
+            let document = try LoomCompiler.compile(functions + source)
+            var random = RowLocalsRNG(seed: 0xf1e1d)
+            func item(_ id: Int) -> [String: Value] {
+                var fields: [String: Value] = ["id": .int(id), "parts": .list([])]
+                for i in 0..<20 { fields["f\(i)"] = i == 1 || i == 2 ? .int(Int(random.next() % 9)) : .string("\(random.next() % 9)") }
+                return fields
+            }
+            var items = (0..<12).map(item)
+            var mark = "*", picked = 0
+            let size = CGSize(width: 400, height: 500)
+            let session = LoomLayoutSession(document: document, state: ["items": .list(items.map { .record(LoomRecord($0)) })], measurer: FixedMeasurer(), trust: .app, visibleRowsOnly: true)
+            _ = session.layout(in: size)
+            for step in 0..<200 {
+                for _ in 0...(random.next() % 3) {
+                    let index = Int(random.next() % UInt64(items.count))
+                    switch random.next() % 8 {
+                    case 0: items[index] = item(items[index]["id"]?.asInt ?? 0)
+                    case 1: items.swapAt(index, 0)
+                    case 2: items.insert(item(100 + step * 4 + index), at: index)
+                    case 3: if items.count > 6 { items.remove(at: index) }
+                    case 4: mark = "\(random.next() % 5)"
+                    case 5: picked = Int(random.next() % 12)
+                    case 6: items[index]["parts"] = .list((0..<Int(random.next() % 4)).map { .record(["id": .int($0), "text": .string("p\(random.next() % 3)")]) })
+                    default: items[index]["f\(random.next() % 8)"] = .int(Int(random.next() % 9))
+                    }
+                }
+                let state: [String: Value] = ["items": .list(items.map { .record(LoomRecord($0)) }), "mark": .string(mark), "picked": .int(picked)]
+                for (name, value) in state { session.runtime.set(name, value) }
+                _ = session.layout(in: size)
+                let fresh = LoomRuntime(document: document, initialState: state, lazy: false, trust: .app)
+                let rows = try XCTUnwrap(collect(session.runtime.root) { $0.kind == .forEach }.first).children
+                let expected = try XCTUnwrap(collect(fresh.root) { $0.kind == .forEach }.first).children
+                XCTAssertFalse(rows.isEmpty)
+                for row in rows {
+                    let index = try XCTUnwrap(row.locals.last?.asInt)
+                    XCTAssertEqual(shape(row), shape(expected[index]), "step \(step) row \(index)")
+                }
+            }
+        }
+    }
+
     static let randomSource = """
     state groups = []
     state mark = "*"

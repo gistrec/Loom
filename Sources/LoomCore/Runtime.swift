@@ -6440,7 +6440,19 @@ public final class LoomRuntime {
         if let censusBefore { countPointerCensus(from: censusBefore, to: PointerCensus(of: e)) }
     }
 
-    private func updateRowWithPatch(_ row: Element, itemSlot: Int, fields: [String]?, changed: SlotSet) {
+    private static let maxReplacedFields = 12
+
+    private func updateReplacedRow(_ row: Element, itemSlot: Int, item: Value, touched: SlotSet, changed: SlotSet) {
+        var fields: [String]?
+        if case let .record(old) = row.scope[itemSlot], case let .record(new) = item {
+            let keys = LoomRuntime.changedKeys(old, new)
+            if keys.count <= LoomRuntime.maxReplacedFields { fields = keys }
+        }
+        row.scope.set(itemSlot, item)
+        updateRowWithPatch(row, itemSlot: itemSlot, fields: fields, touched: touched, changed: changed)
+    }
+
+    private func updateRowWithPatch(_ row: Element, itemSlot: Int, fields: [String]?, touched: SlotSet = SlotSet(), changed: SlotSet) {
         let savedLocal = localPatchLocal
         let savedFields = localPatchFields
         let savedWhole = localPatchWhole
@@ -6451,7 +6463,7 @@ public final class LoomRuntime {
         if let fields {
             localPatchLocal = itemSlot
             localPatchFields = fields
-            localPatchWhole = SlotSet()
+            localPatchWhole = touched
             beginLocalPatchMemo(itemSlot, fields)
         } else {
             localPatchLocal = -1
@@ -6588,18 +6600,28 @@ public final class LoomRuntime {
     private func updateMatchedRow(_ row: Element, template: RowTemplate, locals: [Value], outer: inout OuterLocalChanges, changed: SlotSet) -> Bool {
         let itemSlot = locals.count - 2
         let scope = row.scope
-        guard itemSlot >= 0, scope.count == locals.count, LazyEdit.same(scope[itemSlot], locals[itemSlot]) else {
+        let before = stats.evaluations
+        guard itemSlot >= 0, scope.count == locals.count else {
             let rowChanged = scope.adopt(locals)
             Element.withEach(row.children) { c in update(c, changed: changed, localsChanged: rowChanged) }
+            if stats.evaluations != before { stats.rowUpdates += 1 }
+            recomputeSubtree(row)
             return rowChanged
         }
         var touched = outer.apply(to: scope)
-        if !LazyEdit.identical(scope[itemSlot], locals[itemSlot]) { scope.set(itemSlot, locals[itemSlot]) }
         if scope[itemSlot + 1] != locals[itemSlot + 1] {
             scope.set(itemSlot + 1, locals[itemSlot + 1])
             touched.insert(itemSlot + 1)
         }
-        return updateRowLocals(row, template: template, touched: touched, changed: changed)
+        guard LazyEdit.same(scope[itemSlot], locals[itemSlot]) else {
+            updateReplacedRow(row, itemSlot: itemSlot, item: locals[itemSlot], touched: touched, changed: changed)
+            return true
+        }
+        if !LazyEdit.identical(scope[itemSlot], locals[itemSlot]) { scope.set(itemSlot, locals[itemSlot]) }
+        let rowChanged = updateRowLocals(row, template: template, touched: touched, changed: changed)
+        if stats.evaluations != before { stats.rowUpdates += 1 }
+        recomputeSubtree(row)
+        return rowChanged
     }
 
     private func updateRowsForOuterLocals(_ e: Element, base: Int, changed: SlotSet) {
@@ -7212,10 +7234,7 @@ public final class LoomRuntime {
                     continue
                 }
                 let (row, h) = old.payloads[index]
-                let before = stats.evaluations
                 let rowChanged = updateMatchedRow(row, template: template, locals: locals, outer: &outer, changed: changed)
-                if stats.evaluations != before { stats.rowUpdates += 1 }
-                recomputeSubtree(row)
                 rows[i] = row
                 if (!refreshHints && !rowChanged) || !hasHeightHint(e) { heights[i] = rowChanged ? 0 : h }
                 children.append(row)
@@ -8004,24 +8023,19 @@ public final class LoomRuntime {
             lastMatched = max(lastMatched, j)
             children.append(row)
             let item = items[j]
-            let before = stats.evaluations
-            defer { if stats.evaluations != before { stats.rowUpdates += 1 } }
-            if !LazyEdit.same(row.locals[itemSlot], item) {
-                row.scope.assign(outer)
-                row.scope.set(itemSlot, item)
+            var touched = outerChanges.apply(to: row.scope)
+            if i != j {
                 row.scope.set(indexSlot, .int(j))
-                Element.withEach(row.children) { c in
-                    update(c, changed: changed, localsChanged: true)
-                }
-            } else {
-                var touched = outerChanges.apply(to: row.scope)
-                if !LazyEdit.identical(row.locals[itemSlot], item) { row.scope.set(itemSlot, item) }
-                if i != j {
-                    row.scope.set(indexSlot, .int(j))
-                    touched.insert(indexSlot)
-                }
-                updateRowLocals(row, template: template, touched: touched, changed: changed)
+                touched.insert(indexSlot)
             }
+            if !LazyEdit.same(row.locals[itemSlot], item) {
+                updateReplacedRow(row, itemSlot: itemSlot, item: item, touched: touched, changed: changed)
+                continue
+            }
+            if !LazyEdit.identical(row.locals[itemSlot], item) { row.scope.set(itemSlot, item) }
+            let before = stats.evaluations
+            updateRowLocals(row, template: template, touched: touched, changed: changed)
+            if stats.evaluations != before { stats.rowUpdates += 1 }
             recomputeSubtree(row)
         }
         let placed = e.lazyState.rowsPlaced
@@ -8257,10 +8271,7 @@ public final class LoomRuntime {
             }
             if let row = match {
                 if !structural && (i >= current.count || current[i] !== row) { structural = true }
-                let before = stats.evaluations
                 updateMatchedRow(row, template: template, locals: locals, outer: &outer, changed: changed)
-                if stats.evaluations != before { stats.rowUpdates += 1 }
-                recomputeSubtree(row)
                 if !inOrder { next.append(row) }
             } else if canAddElement() {
                 structural = true
