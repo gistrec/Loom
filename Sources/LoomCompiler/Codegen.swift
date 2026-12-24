@@ -3606,7 +3606,7 @@ struct Codegen {
 
     mutating func action(_ stmts: [StmtAST], _ scope: Scope, exclusive: Bool = false) throws -> Int32 {
         let outer = readsBoundArguments
-        readsBoundArguments = false
+        readsBoundArguments = true
         defer { readsBoundArguments = outer }
         if exclusive || needsCPS(stmts) {
             return try compileAsyncAction(stmts, scope, exclusive: exclusive)

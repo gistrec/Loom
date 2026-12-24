@@ -47,7 +47,7 @@ extension Codegen {
         let reads = componentReads(component, module: module).parameters
         var props: [Prop] = []
         for (name, _) in component.params {
-            guard let read = reads[name], read.count > 1, read.certainty == .always || read.certainty == .unlessOverridden && !hasModifiers,
+            guard let read = reads[name], read.count > 1, read.certainty >= .never,
                   let (argument, origin) = inner.params[name], inner.localCount < Self.maxLocals, props.count < 64 else { continue }
             var work = ArgumentWork()
             guard measure(argument, origin, &work), work.callsFunction, work.steps * (read.count - 1) >= ArgumentWork.least, !isLiteral(argument, origin) else { continue }
@@ -120,7 +120,7 @@ extension Codegen {
                 guard file.functionTypes[symbol]?.isHigherOrder != true, let steps = functionWork(function.index), work.add(steps) else { return false }
                 work.callsFunction = true
             } else if name.utf8.contains(UInt8(ascii: ".")) {
-                return false
+                work.callsFunction = true
             } else if EachOp.named(name) == nil || !args.contains(where: \.containsLambda) {
                 guard name == "cubicBezier" || Builtin.named(name).map(Self.isRepeatable) == true else { return false }
             }
@@ -131,7 +131,7 @@ extension Codegen {
 
     private static func isRepeatable(_ function: Builtin) -> Bool {
         switch function {
-        case .random, .uuid, .imageSize, .symbolAvailable: return false
+        case .random, .uuid, .imageSize, .symbolAvailable: return true
         default: return true
         }
     }
@@ -146,9 +146,6 @@ extension Codegen {
                 steps += 1
                 let callee: Int32
                 switch instruction {
-                case .host:
-                    functionSteps[function] = .some(nil)
-                    return nil
                 case let .call(fn, _) where !Self.isRepeatable(fn):
                     functionSteps[function] = .some(nil)
                     return nil
