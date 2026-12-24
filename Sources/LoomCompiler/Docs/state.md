@@ -174,7 +174,7 @@ Changing `farm.sel` re-evaluates only `let h = f` (it reads the whole record, an
 - `f.me.coins` reads the field `me`: it updates when anything in `f.me` changes, not when `f.sel` does.
 - A call to a function reads the fields its parameters read, through the functions it calls and the lambdas inside it.
 - A `let` stops an update when its value is unchanged. A `let` holding a record passes on only the fields that changed, so `let h = f` costs nothing for readers of other fields.
-- A component parameter is the expression you pass, so `Hud(f: farm)` reads `farm` field by field.
+- A component parameter is the expression you pass, so `Hud(f: farm)` reads `farm` field by field. An argument that calls a `func` is evaluated once per update, like a `let`, when the component always reads it and reads it more than once.
 - These read the whole record, and any change to it re-evaluates them: a builtin taking it (`keys(f)`, `count(f)`), a comparison (`f == g`), a computed index (`f[k]`), a ternary or `??` that returns it (`c ? f : g`), a spread (`[...f, "x": 1]`) and a `let` alias inside a function body. Read the fields first (`let me = f.me`), or pass the field a function needs rather than the record.
 
 ## Events
