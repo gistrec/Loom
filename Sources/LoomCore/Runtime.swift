@@ -2773,10 +2773,15 @@ public final class LoomRuntime {
         #endif
         if isPreparingLazyRowResource { return }
         if state == 0 {
-            loopState[a] = KLoop.header(document.actions, a) == nil ? LoomRuntime.treeNone : 1
-            return
-        }
-        if state < LoomRuntime.kernelAfter {
+            guard KLoop.header(document.actions, a) != nil else {
+                loopState[a] = LoomRuntime.treeNone
+                return
+            }
+            loopState[a] = 1
+            guard let known = prepared?.loop(a), known.template.fits(locals) else { return }
+            loopKernels[Int32(a)] = known.template.instance()
+            loopState[a] = known.speculates ? LoomRuntime.kernelSpeculative : LoomRuntime.kernelPlain
+        } else if state < LoomRuntime.kernelAfter {
             loopState[a] = state + 1
             return
         }
@@ -2812,6 +2817,7 @@ public final class LoomRuntime {
         guard let loop = KLoop.build(a, document.actions, exprs, locals, slots, speculate: speculate) else { return false }
         loopKernels[Int32(a)] = loop
         loopState[a] = speculate ? LoomRuntime.kernelSpeculative : LoomRuntime.kernelPlain
+        prepared?.publish(loop, at: a, speculates: speculate)
         return true
     }
 
