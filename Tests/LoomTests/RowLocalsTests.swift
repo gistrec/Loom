@@ -588,6 +588,40 @@ final class RowLocalsTests: XCTestCase {
         }
     }
 
+    func testReplacedItemsReachDeeplyNestedClosuresAndNestedLists() throws {
+        let names = (0..<10).map { "v\($0)" }
+        let deep = names.reversed().reduce("it.name") { "join(map([1], \($1) => \($0)), \"\")" }
+        let document = try LoomCompiler.compile("""
+        state items = []
+        ScrollView {
+            List {
+                for it in items key it.id {
+                    VStack {
+                        Text(\(deep))
+                        for tag, i in it.tags key i { Text(it.name + tag).frame(height: it.on ? 20 : 30) }
+                    }
+                }
+            }
+        }
+        """)
+        let session = LoomLayoutSession(document: document, state: ["items": .list([record(1, "a", true, ["x"]), record(2, "b", true, ["y"])])], measurer: FixedMeasurer(), trust: .app, visibleRowsOnly: true)
+        let size = CGSize(width: 400, height: 500)
+        _ = session.layout(in: size)
+        for item in [record(1, "c", true, ["x"]), record(1, "c", false, ["x"]), record(1, "c", false, ["x", "z"]), record(1, "d", true, [])] {
+            let items = Value.list([item, record(2, "b", true, ["y"])])
+            session.runtime.set("items", items)
+            let fresh = LoomLayoutSession(document: document, state: ["items": items], measurer: FixedMeasurer(), trust: .app, visibleRowsOnly: true)
+            XCTAssertEqual(tree(session.layout(in: size), frames: true), tree(fresh.layout(in: size), frames: true))
+        }
+    }
+
+    func tree(_ e: Element, frames: Bool = false, depth: Int = 0) -> [String] {
+        let style = e.style
+        let look = "\(style.text) \(style.opacity) \(String(describing: style.background)) \(String(describing: e.storedStyle.height)) \(String(describing: style.onTap))"
+        let line = "\(depth) \(e.node) \(e.kind) \(e.key) \(look) \(e.values) \(Array(e.locals))" + (frames ? " \(e.frame)" : "")
+        return [line] + e.children.flatMap { tree($0, frames: frames, depth: depth + 1) }
+    }
+
     func testRandomSnapshotsOfWideItemsMatchAFreshRuntime() throws {
         let row = """
         for it, i in items key it.id {
@@ -599,11 +633,15 @@ final class RowLocalsTests: XCTestCase {
                 if it.f2 > 4 { Text(it.f3 + mark) } else { Text("small \\(it.f2)") }
                 for part, j in it.parts key part.id { Text("\\(part.text) \\(it.f4) \\(j)") }
                 Text(join(map(it.parts, p => p.text + it.f5), ","))
+                Text((it.owner.name ?? "nobody") + (it.extra ?? "none"))
+                Text(join(keys(it), ","))
+                if it == focus { Text("focus") }
+                Button("pick") { picked = it.id; mark = it.f3 }
                 Rect().frame(height: 10 + it.f2).background(it.id == picked ? .accent : .card)
             }
         }
         """
-        let functions = "state items = []\nstate mark = \"*\"\nstate picked = 0\nfunc describe(it) = it.f6 + mark + it.f7\n"
+        let functions = "state items = []\nstate mark = \"*\"\nstate picked = 0\nstate focus = nil\nfunc describe(it) = it.f6 + mark + it.f7\n"
         for source in ["VStack { \(row) }", "ScrollView { List { \(row) } }"] {
             let document = try LoomCompiler.compile(functions + source)
             var random = RowLocalsRNG(seed: 0xf1e1d)
@@ -613,14 +651,18 @@ final class RowLocalsTests: XCTestCase {
                 return fields
             }
             var items = (0..<12).map(item)
-            var mark = "*", picked = 0
+            var mark = "*", picked = 0, focus = Value.null
             let size = CGSize(width: 400, height: 500)
             let session = LoomLayoutSession(document: document, state: ["items": .list(items.map { .record(LoomRecord($0)) })], measurer: FixedMeasurer(), trust: .app, visibleRowsOnly: true)
             _ = session.layout(in: size)
             for step in 0..<200 {
                 for _ in 0...(random.next() % 3) {
                     let index = Int(random.next() % UInt64(items.count))
-                    switch random.next() % 8 {
+                    switch random.next() % 12 {
+                    case 8: items[index]["extra"] = items[index]["extra"] == nil ? .string("more") : nil
+                    case 9: items[index]["owner"] = .record(["name": .string("o\(random.next() % 3)"), "id": .int(index)])
+                    case 10: for i in 3..<(3 + Int(random.next() % 17)) { items[index]["f\(i)"] = .string("w\(random.next() % 9)") }
+                    case 11: focus = .record(LoomRecord(items[index]))
                     case 0: items[index] = item(items[index]["id"]?.asInt ?? 0)
                     case 1: items.swapAt(index, 0)
                     case 2: items.insert(item(100 + step * 4 + index), at: index)
@@ -631,7 +673,7 @@ final class RowLocalsTests: XCTestCase {
                     default: items[index]["f\(random.next() % 8)"] = .int(Int(random.next() % 9))
                     }
                 }
-                let state: [String: Value] = ["items": .list(items.map { .record(LoomRecord($0)) }), "mark": .string(mark), "picked": .int(picked)]
+                let state: [String: Value] = ["items": .list(items.map { .record(LoomRecord($0)) }), "mark": .string(mark), "picked": .int(picked), "focus": focus]
                 for (name, value) in state { session.runtime.set(name, value) }
                 _ = session.layout(in: size)
                 let fresh = LoomRuntime(document: document, initialState: state, lazy: false, trust: .app)
@@ -640,7 +682,17 @@ final class RowLocalsTests: XCTestCase {
                 XCTAssertFalse(rows.isEmpty)
                 for row in rows {
                     let index = try XCTUnwrap(row.locals.last?.asInt)
-                    XCTAssertEqual(shape(row), shape(expected[index]), "step \(step) row \(index)")
+                    XCTAssertEqual(tree(row), tree(expected[index]), "step \(step) row \(index)")
+                }
+                let patched = tree(session.runtime.root, frames: true)
+                session.runtime.refreshEnvironment()
+                _ = session.layout(in: size)
+                XCTAssertEqual(tree(session.runtime.root, frames: true), patched, "step \(step)")
+                if step % 10 == 9, let button = collect(session.runtime.root, { $0.style.onTap != nil }).last {
+                    session.runtime.perform(action: try XCTUnwrap(button.style.onTap), on: button)
+                    guard case let .record(item)? = button.locals.dropLast().last else { return XCTFail("the button lost its row") }
+                    XCTAssertEqual(session.runtime.value(of: "picked"), item["id"])
+                    XCTAssertEqual(session.runtime.value(of: "mark"), item["f3"])
                 }
             }
         }
