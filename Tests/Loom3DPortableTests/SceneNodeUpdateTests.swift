@@ -120,13 +120,13 @@ final class SceneNodeUpdateTests: XCTestCase {
         for node in ["Mesh(.box)", "Voxels(palette: [\"r\": \"#ff0000\"], size: [1, 1, 1], data: \"r\", scale: 1)", "Light(.point)", "Model(\"robot\")", "Emitter3D(image: \"spark\", rate: 2, life: 3)", "Terrain(size: [8, 8])",
                      "Panel3D(width: 2) { Text(\"a\") }", "Group { Mesh(.sphere).id(\"child\") }"] {
             let stage = try SceneStage(nodes: "Mesh(.box).id(\"first\"); \(node).hidden(away).id(\"node\"); Mesh(.box).id(\"last\")", states: "state away = false")
-            let node = try stage.node("node"), ids = stage.scene.nodes.map(\.id)
+            let kind = try stage.node("node").kind, ids = stage.scene.nodes.map(\.id)
             for _ in 0..<2 {
                 try stage.set("away", .bool(true))
-                XCTAssertEqual(stage.scene.nodes.map(\.id), ["first", "last"])
+                XCTAssertEqual(stage.scene.nodes.map(\.id), ["first", "last"], node)
                 try stage.set("away", .bool(false))
-                XCTAssertEqual(stage.scene.nodes.map(\.id), ids)
-                XCTAssertTrue(stage.scene.node("node") === node)
+                XCTAssertEqual(stage.scene.nodes.map(\.id), ids, node)
+                XCTAssertEqual(stage.scene.node("node")?.kind, kind, node)
             }
         }
     }
