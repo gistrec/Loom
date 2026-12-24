@@ -4,10 +4,14 @@ private func castDot(_ a: CastVector, _ b: CastVector) -> Double { a.x * b.x + a
 private func castCross(_ a: CastVector, _ b: CastVector) -> Double { a.x * b.y - a.y * b.x }
 
 private struct CastBoundary {
-    let vertices: P2Vertices
-    let count: Int
+    private let vertices: P2Vertices
+    private let count: Int
     private var index = 0
     private(set) var remaining: Int
+    private(set) var point = CastVector.zero
+    private var next = CastVector.zero
+    private var edge = CastVector.zero
+    private var ascending = false
 
     init(_ vertices: P2Vertices, _ count: Int) {
         self.vertices = vertices
@@ -17,23 +21,27 @@ private struct CastBoundary {
             let a = vertices[i], b = vertices[index]
             if a.y < b.y || (a.y == b.y && a.x < b.x) { index = i }
         }
+        point = CastVector(vertices[index])
+        if remaining > 0 { findEdge() }
     }
 
-    var point: CastVector { CastVector(vertices[index]) }
-    var edge: CastVector { CastVector(vertices[(index + 1) % count]) - point }
+    @inline(__always) private mutating func findEdge() {
+        index = index + 1 == count ? 0 : index + 1
+        next = CastVector(vertices[index])
+        edge = next - point
+        ascending = edge.y > 0 || (edge.y == 0 && edge.x >= 0)
+    }
 
     func precedes(_ other: CastBoundary) -> Bool {
         if remaining == 0 { return false }
         if other.remaining == 0 { return true }
-        let a = edge, b = other.edge
-        let first = a.y > 0 || (a.y == 0 && a.x >= 0)
-        let second = b.y > 0 || (b.y == 0 && b.x >= 0)
-        return first != second ? first : castCross(a, b) >= 0
+        return ascending != other.ascending ? ascending : castCross(edge, other.edge) >= 0
     }
 
-    mutating func advance() {
-        index = (index + 1) % count
+    @inline(__always) mutating func advance() {
+        point = next
         remaining -= 1
+        if remaining > 0 { findEdge() }
     }
 }
 

@@ -283,21 +283,33 @@ struct P2Tree {
     }
 
     mutating func query(_ box: P2AABB, into out: inout P2Buffer<Int32>) {
-        guard root != -1 else { return }
-        stack.removeAll()
-        stack.append(root)
-        while stack.count > 0 {
-            let i = stack[stack.count - 1]
-            stack.removeLast()
-            let n = nodes[i]
-            guard n.box.overlaps(box) else { continue }
-            if n.isLeaf {
-                out.append(n.data)
+        let nodes = self.nodes
+        guard root != -1, nodes[root].box.overlaps(box) else { return }
+        var pending = stack
+        pending.removeAll()
+        var i = Int(root)
+        while true {
+            let first = nodes[i].child1
+            if first == -1 {
+                out.append(nodes[i].data)
             } else {
-                stack.append(n.child1)
-                stack.append(n.child2)
+                let second = nodes[i].child2
+                let entersFirst = nodes[Int(first)].box.overlaps(box)
+                if nodes[Int(second)].box.overlaps(box) {
+                    if entersFirst { pending.append(first) }
+                    i = Int(second)
+                    continue
+                }
+                if entersFirst {
+                    i = Int(first)
+                    continue
+                }
             }
+            guard pending.count > 0 else { break }
+            i = Int(pending[pending.count - 1])
+            pending.removeLast()
         }
+        stack = pending
     }
 
     mutating func rayCast(from p1: V2, to p2: V2, maxFraction: Float, _ visit: (Int32, Float) -> Float) {

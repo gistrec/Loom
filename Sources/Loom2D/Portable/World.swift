@@ -211,7 +211,7 @@ public final class P2World {
     var freeBodies = P2Buffer<Int32>(capacity: 16)
     var shapes = P2Buffer<P2ShapeData>(capacity: 64)
     var freeShapes = P2Buffer<Int32>(capacity: 16)
-    private var polygons: [P2Poly] = []
+    private(set) var polygons: [P2Poly] = []
     private(set) var geometryRows = 0
     var contacts = P2Buffer<P2Contact>(capacity: 256)
     var pairs = P2PairMap(capacity: 256)
@@ -1562,8 +1562,13 @@ public final class P2World {
         return best
     }
 
-    func castHit(_ cast: P2ShapeCast, against shape: Int32, limit: Float) -> (fraction: Float, normal: V2)? {
-        cast.hit(polygons[Int(shape)], at: sims[shapes[shape].body].transform, limit: limit)
+    func castCandidates(_ box: P2AABB) -> P2Buffer<Int32> {
+        var found = queryResults
+        found.removeAll()
+        staticTree.query(box, into: &found)
+        dynamicTree.query(box, into: &found)
+        queryResults = found
+        return found
     }
 
     public func shapeCast(_ geometry: P2Geometry, from xf: P2Transform, translation: V2, mask: UInt32 = 0xFFFF_FFFF) -> (body: Int32, fraction: Float)? {
@@ -1579,15 +1584,13 @@ public final class P2World {
         }
         let cast = P2ShapeCast(vertices, count: hull.points.count, radius: hull.radius, from: xf.p, translation: translation)
         let box = P2AABB(lower: xf.p + lo + vmin(.zero, translation), upper: xf.p + hi + vmax(.zero, translation)).inflated(hull.radius)
-        queryResults.removeAll()
-        staticTree.query(box, into: &queryResults)
-        dynamicTree.query(box, into: &queryResults)
+        let candidates = castCandidates(box), shapes = self.shapes, sims = self.sims, polygons = self.polygons
         var best: (Int32, Float)?
-        for k in 0..<queryResults.count {
-            let s = queryResults[k]
+        for k in 0..<candidates.count {
+            let s = candidates[k]
             guard shapes[s].category & mask != 0, shapes[s].flags & ShapeFlags.sensor == 0 else { continue }
             let body = shapes[s].body
-            if let hit = castHit(cast, against: s, limit: best?.1 ?? 1) {
+            if let hit = cast.hit(polygons[Int(s)], at: sims[body].transform, limit: best?.1 ?? 1) {
                 best = (body, hit.fraction)
                 if hit.fraction == 0 { break }
             }

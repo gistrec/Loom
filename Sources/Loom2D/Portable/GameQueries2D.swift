@@ -14,10 +14,8 @@ extension P2World {
               p2Valid(radius), radius >= 0 else { return nil }
         let inflate = halfSize + V2(radius, radius)
         let lo = vmin(from, from + d) - inflate, hi = vmax(from, from + d) + inflate
-        queryResults.removeAll()
-        let box = P2AABB(lower: lo, upper: hi)
-        staticTree.query(box, into: &queryResults)
-        dynamicTree.query(box, into: &queryResults)
+        let candidates = castCandidates(P2AABB(lower: lo, upper: hi)), shapes = self.shapes, sims = self.sims, polygons = self.polygons
+        guard candidates.count > 0 else { return nil }
         var best: LoomCastHit?
         var limit: Float = 1
         var vertices = P2Vertices()
@@ -33,13 +31,13 @@ extension P2World {
             count = 4
         }
         let cast = P2ShapeCast(vertices, count: count, radius: radius, from: from, translation: d)
-        for k in 0..<queryResults.count {
-            let s = queryResults[k]
+        for k in 0..<candidates.count {
+            let s = candidates[k]
             let sh = shapes[s]
             guard sh.body != ignore, sh.flags & ShapeFlags.sensor == 0, sh.category & mask != 0, category & sh.mask != 0 else { continue }
             let isOneWay = sh.flags & ShapeFlags.oneWay != 0
             if isOneWay && !oneWay { continue }
-            guard var hit = castHit(cast, against: s, limit: limit) else { continue }
+            guard var hit = cast.hit(polygons[Int(s)], at: sims[sh.body].transform, limit: limit) else { continue }
             if isOneWay {
                 if hit.fraction == 0 {
                     guard d.y > 0 else { continue }
