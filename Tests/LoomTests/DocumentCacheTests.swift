@@ -237,6 +237,156 @@ final class DocumentCacheTests: XCTestCase {
         XCTAssertEqual(LoomDocumentCache.statistics.bytes, 0)
     }
 
+    private static let loop = """
+    state tags = [1, 2, 3, 4]
+    state recs = map(range(4), i => ["x": i])
+    state out = 0
+    on step(from) { var sum = from; for i in range(4) { sum = sum + tags[i]; recs[i] = ["x": recs[i].x + 1] }; out = sum }
+    on count(n) { var k = 0; for i in range(n) { k += 1; recs[i % 4] = ["x": k] }; out = k }
+    Text(str(out))
+    """
+
+    private func view(_ document: Document, _ state: [String: Value] = [:], interpreted: Bool = false) -> LoomRuntime {
+        let runtime = LoomRuntime(document: document, initialState: state, trust: .app)
+        runtime.compiledTiers = !interpreted
+        _ = runtime.flush()
+        return runtime
+    }
+
+    private func texts(_ runtime: LoomRuntime, _ calls: [(String, Value)]) -> [String] {
+        calls.map { name, value in
+            runtime.handle(name, [value])
+            return runtime.slots.map { "\($0)" }.joined(separator: " ")
+        }
+    }
+
+    private func warmed(_ state: [String: Value] = [:]) throws -> Document {
+        let doc = try document(DocumentCacheTests.loop)
+        let first = view(doc, state)
+        _ = texts(first, DocumentCacheTests.calls)
+        XCTAssertEqual(first.loopKernels.count, 1)
+        return doc
+    }
+
+    private static let calls = [(String, Value)](repeating: ("step", .int(1)), count: 12)
+
+    func testALaterViewTakesTheLoopKernelsOfAnEarlierOne() throws {
+        let doc = try warmed()
+        let later = view(doc), slow = view(doc, interpreted: true)
+        for round in 0..<12 {
+            XCTAssertEqual(texts(later, [("step", .int(round))]), texts(slow, [("step", .int(round))]), "round \(round)")
+            XCTAssertEqual(later.loopKernels.count, 1, "round \(round)")
+        }
+        XCTAssertEqual(later.loopKernels.values.first?.runs, 12)
+        XCTAssertEqual(later.loopKernels.values.first?.deopts, 0)
+        XCTAssertTrue(slow.loopKernels.isEmpty)
+    }
+
+    func testALoopKernelIsNotTakenForLocalsOfAnotherKind() throws {
+        let doc = try warmed()
+        let later = view(doc), slow = view(doc, interpreted: true)
+        let first = [("step", Value.string("t"))]
+        XCTAssertEqual(texts(later, first), texts(slow, first))
+        XCTAssertTrue(later.loopKernels.isEmpty)
+        let mixed = (0..<20).map { ("step", $0 % 2 == 0 ? Value.string("t") : .int($0)) }
+        XCTAssertEqual(texts(later, mixed), texts(slow, mixed))
+    }
+
+    func testViewsAfterAWrongGuessTakeTheLoopKernelWithoutGuesses() throws {
+        let state: [String: Value] = ["tags": [1, "a", 2.5, .null]]
+        let doc = try warmed()
+        let wrong = view(doc, state), slow = view(doc, state, interpreted: true)
+        XCTAssertEqual(texts(wrong, DocumentCacheTests.calls), texts(slow, DocumentCacheTests.calls))
+        let later = view(doc, state), again = view(doc, state, interpreted: true)
+        XCTAssertEqual(texts(later, DocumentCacheTests.calls), texts(again, DocumentCacheTests.calls))
+        XCTAssertEqual(later.loopKernels.values.first?.runs, 12)
+        XCTAssertEqual(later.loopKernels.values.first?.deopts, 0)
+    }
+
+    func testATakenLoopKernelStopsAtTheActionStepLimit() throws {
+        let doc = try document(DocumentCacheTests.loop)
+        _ = texts(view(doc), [("count", .int(20))])
+        for n in [30_000, 12_000, 13_000] {
+            let later = view(doc), slow = view(doc, interpreted: true)
+            XCTAssertEqual(texts(later, [("count", .int(n))]), texts(slow, [("count", .int(n))]), "\(n)")
+            XCTAssertEqual(later.lastActionError, slow.lastActionError, "\(n)")
+            XCTAssertEqual(later.loopKernels.count, 1, "\(n)")
+        }
+    }
+
+    func testEditedActionsDoNotTakeLoopKernelsOfTheOldOnes() throws {
+        let doc = try warmed()
+        var edited = doc
+        edited.actions = try document(DocumentCacheTests.loop.replacingOccurrences(of: "sum + tags[i]", with: "tags[i] + sum")).actions
+        let reloaded = view(edited)
+        _ = texts(reloaded, [("step", .int(1))])
+        XCTAssertTrue(reloaded.loopKernels.isEmpty)
+    }
+
+    func testEvictionDropsLoopKernels() throws {
+        let doc = try warmed()
+        let filled = LoomDocumentCache.statistics.bytes
+        XCTAssertGreaterThan(filled, 1_000)
+        LoomDocumentCache.byteLimit = filled - 1
+        XCTAssertEqual(LoomDocumentCache.statistics.bytes, 0)
+        let later = view(doc)
+        _ = texts(later, [("step", .int(1))])
+        XCTAssertTrue(later.loopKernels.isEmpty)
+    }
+
+    func testViewsOnManyThreadsShareLoopKernels() throws {
+        let doc = try document(DocumentCacheTests.loop)
+        let state: [String: Value] = ["tags": [1, "a", 2.5, .null]]
+        let numbers = texts(view(doc, interpreted: true), DocumentCacheTests.calls)
+        let mixed = texts(view(doc, state, interpreted: true), DocumentCacheTests.calls)
+        let lock = NSLock()
+        var results: [Int: [[String]]] = [:]
+        DispatchQueue.concurrentPerform(iterations: 8) { index in
+            let views = (0..<4).map { _ in self.texts(self.view(doc, index % 2 == 0 ? [:] : state), DocumentCacheTests.calls) }
+            lock.lock()
+            results[index] = views
+            lock.unlock()
+        }
+        XCTAssertEqual(results.count, 8)
+        for (index, views) in results {
+            for texts in views { XCTAssertEqual(texts, index % 2 == 0 ? numbers : mixed) }
+        }
+    }
+
+    func testAClosedViewLeavesItsFusedExpressionsToLaterOnes() throws {
+        let doc = try document()
+        LoomDocumentCache.isEnabled = false
+        let reference = run(view(doc, interpreted: true), steps)
+        LoomDocumentCache.isEnabled = true
+        var sizes: [Int] = []
+        for _ in 0..<3 {
+            var open: LoomRuntime? = view(doc, interpreted: true)
+            XCTAssertEqual(run(open!, steps), reference)
+            sizes.append(LoomDocumentCache.statistics.bytes)
+            open = nil
+            sizes.append(LoomDocumentCache.statistics.bytes)
+        }
+        XCTAssertGreaterThan(sizes[1], sizes[0])
+        XCTAssertEqual(Set(sizes[1...]).count, 1)
+        LoomDocumentCache.byteLimit = sizes[1] - 1
+        XCTAssertEqual(LoomDocumentCache.statistics.bytes, 0)
+        LoomDocumentCache.byteLimit = sizes[1]
+        _ = run(view(doc, interpreted: true), steps)
+        XCTAssertEqual(LoomDocumentCache.statistics.bytes, sizes[1])
+        LoomDocumentCache.purge()
+        LoomDocumentCache.byteLimit = sizes[1] - 1
+        _ = run(view(doc, interpreted: true), steps)
+        XCTAssertEqual(LoomDocumentCache.statistics.bytes, sizes[0])
+    }
+
+    func testUntrustedViewsLeaveNoFusedExpressions() throws {
+        let doc = try document()
+        for trust in [LoomTrust.untrusted, .user] {
+            _ = run(LoomRuntime(document: doc, trust: trust), steps)
+            XCTAssertEqual(LoomDocumentCache.statistics.bytes, LoomPreparedDocument.entryBytes, "\(trust)")
+        }
+    }
+
     func testDisabledCacheSharesNothing() throws {
         let doc = try document()
         _ = LoomRuntime(document: doc, trust: .app).flush()
