@@ -85,6 +85,7 @@ extension Codegen {
         work.add(arguments.count)
         let inner = Scope(parent: slots.scope)
         inner.localCount = scope.localCount
+        inner.passesCalls = inner.passesCalls || scope.passesCalls
         for (parameter, argument) in zip(binding.parameters, arguments) {
             inner.params[parameter] = (argument, scope)
         }

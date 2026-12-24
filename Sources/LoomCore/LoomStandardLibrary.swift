@@ -208,6 +208,12 @@ public enum LoomStandardLibrary {
         return string
     }
 
+    package static let repeatableQueries: Set<String> = [
+        "text.trimCharacters", "text.find", "text.replacing", "text.double", "text.digits", "text.number", "text.withoutEmoji", "text.glyphCount", "text.rightToLeft",
+        "text.drawingSize", "text.measure", "text.size", "text.clusters", "text.frames", "text.containerSize", "text.lines", "text.font", "text.ink",
+        "format.bytes", "format.duration", "format.number", "format.percent", "format.time", "format.currency", "format.languageName", "format.regionName", "format.scriptName", "format.double",
+        "motion.springRemaining", "motion.springImpulse", "motion.springSettle", "motion.springSamples", "motion.ease",
+    ]
     public static var scopedPluginQueries: [String: ([Value], AnyObject?) -> Value] = [:]
     public static var environmentQueries: [String: ([Value], LoomEnvironment?) -> Value] = {
         var queries: [String: ([Value], LoomEnvironment?) -> Value] = [:]

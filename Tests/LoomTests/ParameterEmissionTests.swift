@@ -69,7 +69,7 @@ final class ParameterEmissionTests: XCTestCase {
             let name = ownParameterForEachUse ? "\(use)\(index)" : "\(use)"
             if !parameters.contains(name) {
                 parameters.append(name)
-                arguments.append("\(name): \(use == "a" ? a : b)")
+                arguments.append("\(name): " + ComponentArgumentTests.separately(use == "a" ? a : b))
             }
             body += name + piece.dropFirst()
         }

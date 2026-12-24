@@ -25,6 +25,7 @@ struct RepeatedComponents {
         case enumCase(String)
         case name(String, module: Int, isInPrelude: Bool)
         case local(Int32, isInPrelude: Bool)
+        case shared(Int32, Int32)
         case lambdaParameter(Int)
         case typed(Int32, LoomType)
         case expression(Kind, name: String, module: Int, parts: [Int32])
@@ -75,12 +76,12 @@ struct RepeatedComponents {
 }
 
 extension Codegen {
-    mutating func componentViews(_ component: ComponentAST, _ scope: Scope) throws -> [Int32] {
+    mutating func componentViews(_ component: ComponentAST, _ calling: [Int], _ scope: Scope) throws -> [Int32] {
         let place = SourcePlace(module: scope.module, offset: component.loc.offset)
         let isLargeEnough = repeats.largest[place].map { $0 >= RepeatedComponents.smallestReused } ?? true
         guard isLargeEnough, !in3D, scope.componentSlots == nil, let use = componentUse(component, place, scope) else {
             let count = nodes.count
-            let out = try views(component.body, scope)
+            let out = try viewsSharingArguments(component, calling, scope)
             noteSize(nodes.count - count, of: place)
             return out
         }
@@ -91,7 +92,7 @@ extension Codegen {
         }
         let start = nodes.count, firstCall = recorder.symbols.calls.count, firstSite = recorder.nodeSites.count
         let expansionsBefore = expansions, unique = uniqueCount, hadPanels = panel3D, viewNames = branches.viewNameCount
-        let out = try views(component.body, scope)
+        let out = try viewsSharingArguments(component, calling, scope)
         noteSize(nodes.count - start, of: place)
         if case .some(.none) = known { return out }
         let isPlain = unique == uniqueCount && hadPanels == panel3D
@@ -227,6 +228,7 @@ extension Codegen {
             if let known = owner.valueNumbers[name] { return known }
             var value = number(argument, origin, [])
             if let type = owner.localTypes[name] { value = repeats.number(.typed(value, type)) }
+            if let local = owner.boundArguments[name] { value = repeats.number(.shared(local, value)) }
             if repeats.budget >= 0 { owner.valueNumbers[name] = value }
             return value
         case let .local(index)?:

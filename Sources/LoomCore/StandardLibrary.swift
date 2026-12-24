@@ -13,6 +13,21 @@ extension Builtin {
         }
     }
 
+    package var isRepeatable: Bool {
+        switch self {
+        case .random, .uuid, .imageSize, .symbolAvailable: return false
+        case .count, .str, .upper, .lower, .min, .max, .abs, .round, .floor, .ceil, .fixed, .contains, .join, .l10n, .plural, .range, .first, .last, .sum, .sort, .reverse, .slice, .filterEq, .keys, .trim, .isEmpty, .hex, .compact, .utf16, .color, .hsl, .substring, .padStart, .padEnd, .sin, .cos, .tan, .atan2, .pow, .sqrt: return true
+        case .unique, .zip, .chunk, .split, .replace, .startsWith, .endsWith, .format, .clamp, .regexMatches: return true
+        case .sha256, .base64, .base64Decode, .formatNumber, .formatCurrency, .formatDate, .relativeDate, .formatFileSize, .formatDuration, .l10nPlural: return true
+        case .jsonParse, .jsonEncode, .jsonDecode, .dateParse, .dateFormat, .dateDayRange: return true
+        case .mergeRecord, .regexExtract, .regexFindAll, .parseInt, .parseDouble, .removeAt, .indexOf, .oklch, .oklchToRGB, .log, .darker, .lighter, .mix: return true
+        case .dateParts, .shortTime, .uses12HourClock, .datePattern, .formatPercent, .currencyName, .formatUnits, .mixColors: return true
+        case .bitAnd, .bitOr, .bitXor, .shiftLeft, .shiftRight, .wrapMul, .hash32: return true
+        case .splitWhitespace, .codepoints, .fromCodepoints, .emojiStripSkinTone, .emojiWithSkinTone, .emojiNormalize, .formatCompactNumber, .formatDatePattern, .textRuns: return true
+        case .capitalize, .percentEncode, .placeDisc, .luma, .entries: return true
+        }
+    }
+
     var requiresVersion7: Bool { rawValue >= Builtin.unique.rawValue }
     var requiresVersion8: Bool { rawValue >= Builtin.jsonParse.rawValue }
 }

@@ -891,6 +891,10 @@ extension Document {
         return name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || (dot && $0 == ".") }
     }
 
+    package func checkDepth() throws {
+        try Self.validateTree(nodes, root: root, maxDepth: DecodeLimits().maxDepth)
+    }
+
     static func validateTree(_ nodes: [Node], root: Int32, maxDepth: Int) throws {
         var seen = [Bool](repeating: false, count: nodes.count)
         var stack: [(node: Int32, depth: Int)] = [(root, 0)]
