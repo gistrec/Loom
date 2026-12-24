@@ -523,6 +523,7 @@ struct Codegen {
     var loweredExpressions: [String: ExprAST] = [:]
     var foldable: [Int32: Bool] = [:]
     var functionSteps: [Int32: Int?] = [:]
+    var nestedReads = 0
     var readsOfComponents: [SourcePlace: ComponentReads] = [:]
     var bindsArguments = true
     var hasBoundArguments = false

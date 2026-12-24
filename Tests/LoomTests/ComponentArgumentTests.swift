@@ -305,6 +305,13 @@ final class ComponentArgumentTests: XCTestCase {
         XCTAssertEqual(try Screen(source).texts, ["n3", "3", "260"])
     }
 
+    func testALongChainOfComponentsIsAnErrorAndNotACrash() {
+        let chain = (0..<20_000).map { "component C\($0)(d) { C\($0 + 1)(d: d) }" }.joined(separator: "\n")
+        XCTAssertThrowsError(try LoomCompiler.compile(Self.header + chain + "\ncomponent C20000(d) { Text(str(d)) }\nC0(d: load(n))")) {
+            XCTAssertEqual(($0 as? CompileError)?.message, "component C32 expands too deeply")
+        }
+    }
+
     func testAMistakeInAnArgumentKeepsItsPlace() {
         for (argument, message) in [("info(missing)", "missing"), ("info(n, 1)", "info takes 1 argument"), ("info(n).size + gone(2)", "gone")] {
             XCTAssertThrowsError(try LoomCompiler.compile(Self.header + "component Row(d) { HStack { Text(str(d)) Text(str(d)) } }\nVStack {\n    Row(d: \(argument))\n}")) {
