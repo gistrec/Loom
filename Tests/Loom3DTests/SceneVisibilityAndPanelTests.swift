@@ -1,7 +1,7 @@
 import XCTest
 import AppKit
 import simd
-@testable import Loom3D
+@_spi(Benchmark) @testable import Loom3D
 @testable import LoomUI
 import LoomCompiler
 import LoomCore
@@ -464,6 +464,24 @@ final class SceneVisibilityAndPanelTests: XCTestCase {
         XCTAssertFalse(ball.hasBounds, "hiding the group again without a structural change hides its children")
         XCTAssertFalse(deep.hasBounds)
         XCTAssertNil(p.scene.pick(origin: F3(0, 5, 0), direction: F3(0, -1, 0)))
+    }
+
+    func testBenchToggleReachesMeshesAtRest() throws {
+        let v = try view("""
+        Scene3D(camera: .perspective(fov: 40, position: [0, 6, 12], target: [0, 0, 0]), shadows: false) {
+            Mesh(.box).id("crate")
+        }.frame(width: 400, height: 300)
+        """)
+        let p = try XCTUnwrap(v.plugin(LoomScenePlugin.self))
+        for _ in 0..<3 { p.scene.update() }
+        let crate = try XCTUnwrap(p.scene.node("crate"))
+        XCTAssertEqual(crate.rest, .still)
+        XCTAssertTrue(crate.hasBounds)
+        for off in [true, false] {
+            p.benchToggle("meshes", off: off)
+            p.scene.update()
+            XCTAssertEqual(crate.hasBounds, !off)
+        }
     }
 
     func testGroupWithOnlyHiddenChildrenHasNoBounds() throws {

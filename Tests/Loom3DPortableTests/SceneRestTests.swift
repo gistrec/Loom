@@ -163,4 +163,38 @@ final class SceneRestTests: XCTestCase {
         XCTAssertEqual(cart.lo, wheel.lo)
         XCTAssertEqual(cart.hi, wheel.hi)
     }
+
+    func testAReturningChildFollowsAParentThatMovedWithoutIt() throws {
+        let stage = try SceneStage(nodes: """
+            Group { Mesh(.box).hidden(away).id("wheel") }.position([x, 0, 0]).id("cart")
+            """, states: "state x = 0\nstate away = false")
+        stage.run(0.1)
+        let cart = try stage.node("cart"), wheel = try stage.node("wheel")
+        XCTAssertEqual(wheel.rest, .still)
+        try stage.set("away", .bool(true))
+        stage.run(0.1)
+        XCTAssertNil(stage.scene.node("wheel"))
+        try stage.set("x", .int(3))
+        stage.run(0.1)
+        XCTAssertEqual(cart.rest, .still)
+        try stage.set("away", .bool(false))
+        stage.run(0.1)
+        XCTAssertTrue(try stage.node("wheel") === wheel)
+        XCTAssertEqual(wheel.worldPosition, F3(3, 0, 0))
+        XCTAssertEqual(cart.lo, wheel.lo)
+    }
+
+    func testAChainOfAttachmentsStaysInPlace() throws {
+        let stage = try SceneStage(nodes: """
+            Mesh(.box).position([0, 1, 0]).attach(to: "tail").id("tip")
+            Mesh(.box).position([0, 0, 1]).attach(to: "hero").id("tail")
+            Mesh(.box).position([2, 0, 0]).id("hero")
+            """)
+        stage.step()
+        let first = stage.scene.nodes.map(bits)
+        for _ in 0..<3 {
+            stage.step()
+            XCTAssertEqual(stage.scene.nodes.map(bits), first)
+        }
+    }
 }
