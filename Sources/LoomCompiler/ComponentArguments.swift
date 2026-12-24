@@ -31,6 +31,7 @@ private struct ArgumentWork {
     static let least = 24
     static let limit = 4096
     static let lambda = 32
+    static let library = 64
 
     var steps = 0
     var callsFunction = false
@@ -120,19 +121,12 @@ extension Codegen {
                 guard file.functionTypes[symbol]?.isHigherOrder != true, let steps = functionWork(function.index), work.add(steps) else { return false }
                 work.callsFunction = true
             } else if name.utf8.contains(UInt8(ascii: ".")) {
-                return false
+                guard LoomStandardLibrary.repeatableQueries.contains(name), work.add(ArgumentWork.library) else { return false }
             } else if EachOp.named(name) == nil || !args.contains(where: \.containsLambda) {
-                guard name == "cubicBezier" || Builtin.named(name).map(Self.isRepeatable) == true else { return false }
+                guard name == "cubicBezier" || Builtin.named(name)?.isRepeatable == true else { return false }
             }
             for argument in args { guard measure(argument, scope, &work) else { return false } }
             return true
-        }
-    }
-
-    private static func isRepeatable(_ function: Builtin) -> Bool {
-        switch function {
-        case .random, .uuid, .imageSize, .symbolAvailable: return false
-        default: return true
         }
     }
 
@@ -146,13 +140,19 @@ extension Codegen {
                 steps += 1
                 let callee: Int32
                 switch instruction {
-                case .host:
+                case let .host(index, _):
+                    guard LoomStandardLibrary.repeatableQueries.contains(functions[Int(index)]) else {
+                        functionSteps[function] = .some(nil)
+                        return nil
+                    }
+                    steps += ArgumentWork.library
+                    continue
+                case let .call(fn, _) where !fn.isRepeatable:
                     functionSteps[function] = .some(nil)
                     return nil
-                case let .call(fn, _) where !Self.isRepeatable(fn):
-                    functionSteps[function] = .some(nil)
-                    return nil
-                case let .apply(body, _): callee = body
+                case let .apply(body, _):
+                    if body == function { steps += ArgumentWork.lambda }
+                    callee = body
                 case let .each(_, body, _):
                     steps += ArgumentWork.lambda
                     callee = body

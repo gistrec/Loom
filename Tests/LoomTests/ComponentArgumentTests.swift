@@ -142,6 +142,123 @@ final class ComponentArgumentTests: XCTestCase {
         }
         let row = "import api\n\(Self.header)func ask(k) = load(k) + api.read(k)\ncomponent Row(d) { HStack { Text(str(d)) Text(str(d)) } }\n"
         XCTAssertEqual(try Screen(row + "Row(d: ask(n))", libraries: libraries).texts, ["4", "5"])
+        let count = "import text\n\(Self.header)func measured(k) = text.number(str(load(k)))\ncomponent Row(d) { HStack { Text(str(d)) Text(str(d)) } }\n"
+        XCTAssertTrue(try Screen(count + "Row(d: measured(n))").document.nodes.contains { $0.kind == .bind })
+    }
+
+    func testEveryPureLibraryFunctionIsEitherRepeatableOrLeftOutOnPurpose() {
+        let leftOut: Set = ["format.dateTime"]
+        let declared = Set([LoomStandardLibrary.text, LoomStandardLibrary.format, LoomStandardLibrary.motion].flatMap(\.functions).filter { $0.kind == .pure }.map(\.name))
+        XCTAssertEqual(declared.subtracting(leftOut), LoomStandardLibrary.repeatableQueries,
+                       "A function whose result depends only on its arguments, the language and the fonts goes to repeatableQueries. One that reads a clock or the screen goes to leftOut.")
+    }
+
+    private final class Language: LoomEnvironment {
+        var word: String
+        var loomLocale: Locale
+        let loomTimeZone = TimeZone(secondsFromGMT: 0) ?? .current
+
+        init(_ word: String, _ locale: String) {
+            self.word = word
+            loomLocale = Locale(identifier: locale)
+        }
+
+        func localized(_ key: String) -> String { word + key }
+    }
+
+    private final class Ruler {
+        var scale = 1.0
+        var asked: [[Value]] = []
+        let libraries: LoomLibraries
+
+        init(scale: Double = 1) {
+            self.scale = scale
+            libraries = LoomLibraries.standard.merged(with: LoomLibraries())
+            libraries.implement("text.ink") { [unowned self] arguments in
+                asked.append(arguments)
+                return .list([.double(Double(arguments[0].text.utf8.count) * self.scale), .double(self.scale), .int(1)])
+            }
+        }
+    }
+
+    func testAChangeOfLanguageFontsOrLibrariesReachesASharedArgumentInTheSameUpdate() throws {
+        let source = """
+        import text
+        state n = 3
+        state other = 1
+        func label(k) {
+            let title = l10n("Rows")
+            return ["text": title + formatNumber(k * 1000.5), "width": text.ink(title + str(k), 10)[0]]
+        }
+        component Row(d) { HStack { Text(d.text) Text(str(d.width)) Text(str(d.width + other)) } }
+        VStack { Row(d: label(n)) Text(l10n("End")) }
+        """
+        let documents = try [true, false].map { try Self.compile(source, bindsArguments: $0) }
+        XCTAssertTrue(documents[0].nodes.contains { $0.kind == .bind })
+        XCTAssertFalse(documents[1].nodes.contains { $0.kind == .bind })
+        var languages = documents.map { _ in Language("a", "en_US") }
+        var rulers = documents.map { _ in Ruler() }
+        let runtimes = documents.indices.map { LoomRuntime(document: documents[$0], environment: languages[$0], libraries: rulers[$0].libraries, trust: .app) }
+        func check(_ step: String, _ width: Double, asks: Bool = true, _ change: (Int) -> Void) {
+            for index in runtimes.indices {
+                rulers[index].asked = []
+                change(index)
+                _ = runtimes[index].flush()
+            }
+            let shown = runtimes.map { Self.texts($0.root) }
+            XCTAssertEqual(shown[0], shown[1], step)
+            XCTAssertTrue(shown[0][0].hasPrefix(languages[0].word + "Rows"), step)
+            XCTAssertEqual(shown[0][1], Value.double(width).text, step)
+            XCTAssertEqual(shown[0][3], languages[0].word + "End", step)
+            XCTAssertEqual(Set(rulers[0].asked), Set(rulers[1].asked), step)
+            XCTAssertEqual(rulers[0].asked.isEmpty, !asks, step)
+        }
+        for ruler in rulers { XCTAssertFalse(ruler.asked.isEmpty) }
+        check("language", 8) {
+            languages[$0].word = "bcd"
+            runtimes[$0].refreshEnvironment()
+        }
+        let numbers = Self.texts(runtimes[0].root)[0]
+        check("number format", 8) {
+            languages[$0].loomLocale = Locale(identifier: "de_DE")
+            runtimes[$0].refreshEnvironment()
+        }
+        XCTAssertNotEqual(Self.texts(runtimes[0].root)[0], numbers)
+        check("text size", 16) {
+            rulers[$0].scale = 2
+            runtimes[$0].refreshEnvironment()
+        }
+        check("a new language without a refresh", 12) {
+            languages[$0] = Language("x", "en_US")
+            runtimes[$0].environment = languages[$0]
+            runtimes[$0].set("other", .int(2))
+        }
+        check("new libraries without a refresh", 18) {
+            rulers[$0] = Ruler(scale: 3)
+            runtimes[$0].libraries = rulers[$0].libraries
+            runtimes[$0].set("other", .int(3))
+        }
+        check("an argument", 21) { runtimes[$0].set("n", .int(40)) }
+        check("nothing", 21, asks: false) { runtimes[$0].set("n", .int(40)) }
+    }
+
+    func testANewMeasurerReachesASharedArgument() throws {
+        final class Host: TextMeasurer, LoomSpanTextLayout {
+            var width: CGFloat = 15.5
+            func measureText(_ element: Element, maxWidth: CGFloat) -> CGSize { .zero }
+            func imageSize(_ element: Element) -> CGSize { .zero }
+            func loomSpanTextSize(_ spans: Value, style: Style, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? { (CGSize(width: width, height: 16), 1) }
+        }
+        let source = "import text\nstate n = 1\nfunc wide(k) {\n    let size = text.size(\"ab\" + str(k), 17)\n    return size[0]\n}\ncomponent Row(d) { HStack { Text(str(d)) Text(str(d * 2)) } }\nRow(d: wide(n))"
+        for shares in [true, false] {
+            let host = Host()
+            let session = LoomLayoutSession(document: try Self.compile(source, bindsArguments: shares), measurer: host)
+            let window = CGSize(width: 200, height: 80)
+            XCTAssertEqual(Self.texts(session.layout(in: window)), ["15.5", "31"])
+            host.width = 20.25
+            session.runtime.refreshEnvironment()
+            XCTAssertEqual(Self.texts(session.layout(in: window)), ["20.25", "40.5"])
+        }
     }
 
     func testAnActionReadsTheArgumentWhenItRuns() throws {
@@ -251,11 +368,12 @@ final class ComponentArgumentTests: XCTestCase {
         }
     }
 
-    private static func compile(_ source: String, bindsArguments: Bool) throws -> Document {
+    static func compile(_ source: String, bindsArguments: Bool, libraries: LoomLibraries = .standard) throws -> Document {
         var lexer = Lexer(source)
         var parser = Parser(try lexer.documentTokens())
         var codegen = Codegen(file: try parser.file(), includesSourceMap: false)
         codegen.bindsArguments = bindsArguments
+        codegen.libraries = libraries
         return try codegen.run(sourceIsModule: false)
     }
 

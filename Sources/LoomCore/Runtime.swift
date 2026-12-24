@@ -1267,11 +1267,18 @@ public final class LoomRuntime {
     public weak var delegate: LoomRuntimeDelegate?
     weak var documentScope: LoomDocumentScope?
     public var environment: LoomEnvironment? {
-        didSet { hostEnvironment?.inner = environment }
+        didSet {
+            hostEnvironment?.inner = environment
+            hostChanged = true
+        }
     }
     public var libraries: LoomLibraries? {
-        didSet { resolveHost() }
+        didSet {
+            resolveHost()
+            hostChanged = true
+        }
     }
+    private var hostChanged = false
     private var storedTrust: LoomTrust = .untrusted
     public var trust: LoomTrust {
         get { storedTrust }
@@ -1554,6 +1561,12 @@ public final class LoomRuntime {
 
     public func refreshEnvironment() {
         guard !isPreparingLazyRowResource else { return }
+        refreshValues()
+        if !pending.changed.isEmpty || pending.needsLayout || !valueChanges.isEmpty { delegate?.loomRuntimeNeedsFlush(self) }
+    }
+
+    private func refreshValues() {
+        hostChanged = false
         refreshing = true
         let saved = beginMarks()
         update(root, changed: SlotSet(), localsChanged: false)
@@ -1561,7 +1574,6 @@ public final class LoomRuntime {
         markEpoch = saved
         if !boundaries.isEmpty { handOffBoundaries() }
         refreshing = false
-        if !pending.changed.isEmpty || pending.needsLayout || !valueChanges.isEmpty { delegate?.loomRuntimeNeedsFlush(self) }
     }
 
     private func resolveHost() {
@@ -4767,6 +4779,7 @@ public final class LoomRuntime {
             while pass < 8 && refreshSources(changedSlots) { pass += 1 }
         }
         if !changedSlots.isEmpty {
+            if hostChanged { refreshValues() }
             var changed = SlotSet()
             swap(&changed, &changedSlots)
             if !changedFields.isEmpty {
