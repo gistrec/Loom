@@ -879,6 +879,7 @@ public struct Document: Hashable {
         self.slotIndex = LoomSlotIndex(state)
         self.exprs = exprs
         Expr.link(&self.exprs)
+        Expr.markShared(&self.exprs, actions: actions, sources: sources)
         self.actions = actions
         self.hasAsyncActions = actions.contains(where: \.isAsync)
         self.nodes = nodes

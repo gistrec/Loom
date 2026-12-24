@@ -99,7 +99,7 @@ enum KOp: UInt8 {
     case fieldV, fieldS, localFieldV, localFieldS, slotFieldV, slotFieldS, elemV, elemFieldV, elemFieldS
     case indexV, indexKV, indexKS, localIndexKS, localIndexKV
     case vconst
-    case binV, binVS, callV, hostV, applyV, concat, mkList, mkRecord
+    case binV, binVS, callV, hostV, applyV, sharedGet, sharedPut, concat, mkList, mkRecord
     case jmp, jmpF, jmpFV, jmpT, jmpTV
     case listLoad, listCount, rangeInit, loopTest, loopNext, rangeItem
     case listReserve, listAppend, listAppendItem, listFinish, sinc, minmax, sumV, extendV, sortList
@@ -121,7 +121,7 @@ struct KI {
 
     var hasTarget: Bool {
         switch op {
-        case .jmp, .jmpF, .jmpFV, .jmpT, .jmpTV, .loopTest, .loopNext, .lhead, .cltF, .cleF, .cgtF, .cgeF, .smovJ: return true
+        case .jmp, .jmpF, .jmpFV, .jmpT, .jmpTV, .loopTest, .loopNext, .lhead, .cltF, .cleF, .cgtF, .cgeF, .smovJ, .sharedGet: return true
         default: return false
         }
     }
@@ -443,6 +443,8 @@ final class Kernel {
             case .costV: ok = OL(i.a, i.b) && i.c >= 0 && i.c <= 255 && Builtin(rawValue: UInt8(truncatingIfNeeded: i.c)) != nil
             case .hostV, .concat, .mkList: ok = V(i.d) && OL(i.a, i.b)
             case .applyV: ok = V(i.d) && OL(i.a, i.b) && i.c >= 0
+            case .sharedGet: ok = V(i.d) && T(i.a) && S(i.b) && i.c >= 0
+            case .sharedPut: ok = V(i.d) && V(i.a) && S(i.b) && i.c >= 0
             case .mkRecord: ok = V(i.d) && OL(i.a, i.b) && H(i.c, i.b)
             case .jmp: ok = T(i.a)
             case .jmpF, .jmpT: ok = T(i.a) && S(i.b)
@@ -744,6 +746,18 @@ final class Kernel {
                 }
             case .jmp:
                 pc = Int(i.a)
+            case .sharedGet:
+                if let result = (f.env as? HostEnvironment)?.sharedResult(i.c) {
+                    st += result.steps - Int(i.e)
+                    if st > VM.stepLimit { return false }
+                    v[d] = result.value
+                    pc = Int(i.a)
+                } else {
+                    s[Int(i.b)] = .int(st)
+                }
+            case .sharedPut:
+                v[d] = v[Int(i.a)]
+                (f.env as? HostEnvironment)?.share(i.c, v[d], steps: st - s[Int(i.b)].i + Int(i.e))
             case .jmpF:
                 if !s[Int(i.b)].isTruthy { pc = Int(i.a) }
             case .jmpT:
