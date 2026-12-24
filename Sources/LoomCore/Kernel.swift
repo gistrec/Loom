@@ -571,27 +571,30 @@ final class Kernel {
         return array
     }
 
-    func frame(slots: [Value], locals: ValueBuffer, env: LoomEnvironment?, program: [Expr], loop: KLoopRun?) -> (KRegs, KFrame) {
-        var taken: KRegs?
-        swap(&taken, &spare)
-        var regs: KRegs
-        if let r = taken {
-            regs = r
-            taken = nil
-            var j = 0
-            while j < regs.s.count {
-                regs.s[j] = sInit[j]
-                j += 1
-            }
-        } else {
+    func frame(_ regs: inout KRegs?, slots: [Value], locals: ValueBuffer, env: LoomEnvironment?, program: [Expr], loop: KLoopRun?) -> KFrame {
+        swap(&regs, &spare)
+        if regs == nil {
             regs = makeRegs(generation: UInt64(runs) << 20)
+        } else {
+            rewind(&regs!)
         }
-        let gen = regs.gen
-        return (regs, KFrame(args: [], slots: slots, target: [], locals: locals, gen: gen,
-                             consts: consts, shapes: shapes, names: names, operands: operands, env: env, program: program, loop: loop))
+        return KFrame(args: [], slots: slots, target: [], locals: locals, gen: regs!.gen,
+                      consts: consts, shapes: shapes, names: names, operands: operands, env: env, program: program, loop: loop)
     }
 
-    func recycle(_ r: inout KRegs, _ f: inout KFrame) {
+    private func rewind(_ r: inout KRegs) {
+        var j = 0
+        while j < r.s.count {
+            r.s[j] = sInit[j]
+            j += 1
+        }
+    }
+
+    func recycle(_ regs: inout KRegs?, _ f: inout KFrame) {
+        if clear(&regs!, &f) { swap(&regs, &spare) }
+    }
+
+    private func clear(_ r: inout KRegs, _ f: inout KFrame) -> Bool {
         r.gen = f.gen
         var j = 0
         while j < r.v.count {
@@ -604,27 +607,27 @@ final class Kernel {
             r.lgen[j] = 0
             j += 1
         }
-        r.args.removeAll(keepingCapacity: true)
-        guard r.s.count == sInit.count, r.v.count == values, r.l.count == lists, r.lgen.count == lists, r.cache.count == caches,
-              r.columns.count == columnCount, r.memos.count == memoCount, r.code.count == code.count else { return }
-        spare = r
+        if !r.args.isEmpty { r.args.removeAll(keepingCapacity: true) }
+        return r.s.count == sInit.count && r.v.count == values && r.l.count == lists && r.lgen.count == lists && r.cache.count == caches
+            && r.columns.count == columnCount && r.memos.count == memoCount && r.code.count == code.count
     }
 
     func runInPlace(_ items: inout [Value], _ slots: [Value], _ locals: ValueBuffer, _ env: LoomEnvironment?, _ program: [Expr], _ steps: inout Int, _ r: KLoopRun) -> Bool {
         guard #available(macOS 10.14.4, *) else { return false }
         guard steps + baseCost <= VM.stepLimit, inPlaceList >= 0, Int(inPlaceList) < lists else { return false }
         runs &+= 1
-        var (regs, f) = frame(slots: slots, locals: locals, env: env, program: program, loop: r)
+        var regs: KRegs?
+        var f = frame(&regs, slots: slots, locals: locals, env: env, program: program, loop: r)
         swap(&f.target, &items)
         swap(&f.log, &r.log)
         var st = steps
         var ok = false
-        if execute(&regs, &f, &st), !f.log.started, st + baseCost <= VM.stepLimit {
+        if execute(&regs!, &f, &st), !f.log.started, st + baseCost <= VM.stepLimit {
             steps = st + baseCost
             ok = true
         } else {
             let n = Int(inPlaceList)
-            if f.log.started { swap(&regs.l[n], &f.target) }
+            if f.log.started { swap(&regs!.l[n], &f.target) }
             for u in f.log.undo.reversed() where u.index >= 0 && u.index < f.target.count {
                 KLoopStore.revertElement(&f.target[u.index], u)
             }
@@ -642,14 +645,15 @@ final class Kernel {
         guard #available(macOS 10.14.4, *) else { return nil }
         guard steps + baseCost <= VM.stepLimit else { return nil }
         runs &+= 1
-        var (regs, f) = frame(slots: slots, locals: locals, env: env, program: program, loop: nil)
+        var regs: KRegs?
+        var f = frame(&regs, slots: slots, locals: locals, env: env, program: program, loop: nil)
         var st = steps
         var out: Value?
-        if execute(&regs, &f, &st) {
+        if execute(&regs!, &f, &st) {
             st += baseCost
             if st <= VM.stepLimit {
                 steps = st
-                out = result >= 0 ? regs.v[Int(result)] : regs.s[Int(-1 - result)].value
+                out = result >= 0 ? regs!.v[Int(result)] : regs!.s[Int(-1 - result)].value
             }
         }
         recycle(&regs, &f)

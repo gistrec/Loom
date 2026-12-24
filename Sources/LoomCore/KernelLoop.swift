@@ -439,22 +439,23 @@ enum KLoopStore {
 extension Kernel {
     func runLoop(_ loop: KLoop, _ slots: inout [Value], _ locals: inout [Value], _ env: LoomEnvironment?, _ program: [Expr], _ r: KLoopRun) -> Bool {
         guard #available(macOS 10.14.4, *) else { return false }
-        var (regs, f) = frame(slots: [], locals: ValueBuffer(locals), env: env, program: program, loop: r)
+        var regs: KRegs?
+        var f = frame(&regs, slots: [], locals: ValueBuffer(locals), env: env, program: program, loop: r)
         swap(&f.slots, &slots)
         swap(&f.log, &r.log)
         var st = r.start
-        let completed = execute(&regs, &f, &st)
+        let completed = execute(&regs!, &f, &st)
         f.locals = .empty
         swap(&f.slots, &slots)
         if completed {
             for h in loop.homes {
                 let at = Int(h.local)
-                guard at >= 0, at < locals.count, h.reg >= 0, Int(h.reg) < (h.scalar ? regs.s.count : regs.v.count) else { continue }
+                guard at >= 0, at < locals.count, h.reg >= 0, Int(h.reg) < (h.scalar ? regs!.s.count : regs!.v.count) else { continue }
                 if h.scalar {
-                    locals[at] = regs.s[Int(h.reg)].value
+                    locals[at] = regs!.s[Int(h.reg)].value
                 } else {
                     var x = Value.null
-                    swap(&x, &regs.v[Int(h.reg)])
+                    swap(&x, &regs!.v[Int(h.reg)])
                     locals[at] = x
                 }
             }
@@ -463,12 +464,12 @@ extension Kernel {
             f.log.undo.removeAll()
             for h in loop.homes where h.live {
                 let at = Int(h.local)
-                guard at >= 0, at < locals.count, h.shadow >= 0, Int(h.shadow) < (h.scalar ? regs.s.count : regs.v.count) else { continue }
+                guard at >= 0, at < locals.count, h.shadow >= 0, Int(h.shadow) < (h.scalar ? regs!.s.count : regs!.v.count) else { continue }
                 if h.scalar {
-                    locals[at] = regs.s[Int(h.shadow)].value
+                    locals[at] = regs!.s[Int(h.shadow)].value
                 } else {
                     var x = Value.null
-                    swap(&x, &regs.v[Int(h.shadow)])
+                    swap(&x, &regs!.v[Int(h.shadow)])
                     locals[at] = x
                 }
             }
