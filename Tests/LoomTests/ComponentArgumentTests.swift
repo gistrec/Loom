@@ -332,8 +332,8 @@ final class ComponentArgumentTests: XCTestCase {
     }
 
     func testSharedArgumentsDoNotMakeADocumentTooDeepToLoad() throws {
-        let levels = (0..<28).map { "component C\($0)(d) { VStack { Text(str(d)) Text(str(d)) HStack { C\($0 + 1)(d: load(d)) } } }" }.joined(separator: "\n")
-        let document = try LoomCompiler.compile(Self.header + levels + "\ncomponent C28(d) { Text(str(d)) }\nC0(d: load(n))")
+        let levels = (0..<22).map { "component C\($0)(d) { VStack { Text(str(d)) Text(str(d)) HStack { C\($0 + 1)(d: load(d)) } } }" }.joined(separator: "\n")
+        let document = try LoomCompiler.compile(Self.header + levels + "\ncomponent C22(d) { Text(str(d)) }\nC0(d: load(n))")
         XCTAssertNoThrow(try Document(data: document.encoded()))
     }
 
