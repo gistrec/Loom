@@ -1,6 +1,6 @@
 import XCTest
-@testable import LoomCompiler
-@testable import LoomCore
+import LoomCompiler
+import LoomCore
 
 final class ComponentArgumentTests: XCTestCase {
     private struct Screen {
@@ -146,12 +146,19 @@ final class ComponentArgumentTests: XCTestCase {
         XCTAssertTrue(try Screen(count + "Row(d: measured(n))").document.nodes.contains { $0.kind == .bind })
     }
 
-    func testEveryPureLibraryFunctionIsEitherRepeatableOrLeftOutOnPurpose() {
+    func testEveryPureLibraryFunctionIsSharedOrLeftOutOnPurpose() throws {
         let leftOut: Set = ["format.dateTime"]
-        let declared = Set([LoomStandardLibrary.text, LoomStandardLibrary.format, LoomStandardLibrary.motion].flatMap(\.functions).filter { $0.kind == .pure }.map(\.name))
-        XCTAssertEqual(declared.subtracting(leftOut), LoomStandardLibrary.repeatableQueries,
-                       "A function whose result depends only on its arguments, the language and the fonts goes to repeatableQueries. One that reads a clock or the screen goes to leftOut.")
+        for library in [LoomStandardLibrary.text, LoomStandardLibrary.format, LoomStandardLibrary.motion] {
+            for function in library.functions where function.kind == .pure {
+                let arguments = function.parameters.map { _ in "k" }.joined(separator: ", ")
+                let source = "import \(library.name)\nstate n = 1\nfunc asked(k) {\n    let answer = \(function.name)(\(arguments))\n    return [answer, k]\n}\ncomponent Row(d) { HStack { Text(str(d)) Text(str(d)) } }\nRow(d: asked(n))"
+                XCTAssertEqual(binds(try LoomCompiler.compile(source)) == 0, leftOut.contains(function.name),
+                               "\(function.name): a function whose result depends only on its arguments, the language and the fonts belongs in LoomStandardLibrary.repeatableQueries. One that reads a clock or the screen belongs in leftOut here.")
+            }
+        }
     }
+
+    private func binds(_ document: Document) -> Int { document.nodes.reduce(0) { $1.kind == .bind ? $0 + 1 : $0 } }
 
     private final class Language: LoomEnvironment {
         var word: String
@@ -191,9 +198,9 @@ final class ComponentArgumentTests: XCTestCase {
             return ["text": title + formatNumber(k * 1000.5), "width": text.ink(title + str(k), 10)[0]]
         }
         component Row(d) { HStack { Text(d.text) Text(str(d.width)) Text(str(d.width + other)) } }
-        VStack { Row(d: label(n)) Text(l10n("End")) }
+        VStack { Row(d: ARGUMENT) Text(l10n("End")) }
         """
-        let documents = try [true, false].map { try Self.compile(source, bindsArguments: $0) }
+        let documents = try ["label(n)", Self.separately("label(n)")].map { try LoomCompiler.compile(source.replacingOccurrences(of: "ARGUMENT", with: $0)) }
         XCTAssertTrue(documents[0].nodes.contains { $0.kind == .bind })
         XCTAssertFalse(documents[1].nodes.contains { $0.kind == .bind })
         var languages = documents.map { _ in Language("a", "en_US") }
@@ -249,10 +256,10 @@ final class ComponentArgumentTests: XCTestCase {
             func imageSize(_ element: Element) -> CGSize { .zero }
             func loomSpanTextSize(_ spans: Value, style: Style, maxWidth: CGFloat, lineLimit: Int?) -> (size: CGSize, lines: Int)? { (CGSize(width: width, height: 16), 1) }
         }
-        let source = "import text\nstate n = 1\nfunc wide(k) {\n    let size = text.size(\"ab\" + str(k), 17)\n    return size[0]\n}\ncomponent Row(d) { HStack { Text(str(d)) Text(str(d * 2)) } }\nRow(d: wide(n))"
-        for shares in [true, false] {
+        let source = "import text\nstate n = 1\nfunc wide(k) {\n    let size = text.size(\"ab\" + str(k), 17)\n    return size[0]\n}\ncomponent Row(d) { HStack { Text(str(d)) Text(str(d * 2)) } }\n"
+        for argument in ["wide(n)", Self.separately("wide(n)")] {
             let host = Host()
-            let session = LoomLayoutSession(document: try Self.compile(source, bindsArguments: shares), measurer: host)
+            let session = LoomLayoutSession(document: try LoomCompiler.compile(source + "Row(d: \(argument))"), measurer: host)
             let window = CGSize(width: 200, height: 80)
             XCTAssertEqual(Self.texts(session.layout(in: window)), ["15.5", "31"])
             host.width = 20.25
@@ -353,7 +360,7 @@ final class ComponentArgumentTests: XCTestCase {
                     guard components > 0 else { continue }
                     let slot = next(3) == 0 ? " {\n\(views(names, 0, 0))\n}" : ""
                     let modifiers = pick(["", "", ".opacity(\(value(names, 1)))", ".padding(3).id(\"part\")"])
-                    lines.append("Part\(next(components))(a: \(value(names, 2)), b: \(value(names, 1)))\(slot)\(modifiers)")
+                    lines.append("Part\(next(components))(a: <<\(value(names, 2))>>, b: <<\(value(names, 1))>>)\(slot)\(modifiers)")
                 }
             }
             return lines.isEmpty ? "Text(\"empty\")" : lines.joined(separator: "\n")
@@ -362,20 +369,13 @@ final class ComponentArgumentTests: XCTestCase {
         mutating func document() -> String {
             var source = ComponentArgumentTests.header + "func mix2(x, y) = x == nil ? y : [x, load(2), y, x]\n"
             for index in 0..<3 {
-                source += "component Part\(index)(a, b = info(2), c = a) {\n\(views(["a", "b", "c"], index, 2))\ncontent\n}\n"
+                source += "component Part\(index)(a, b = <<info(2)>>, c = <<a>>) {\n\(views(["a", "b", "c"], index, 2))\ncontent\n}\n"
             }
-            return source + "VStack {\n\(views(["n"], 3, 2))\nPart2(a: \(value(["n"], 2)))\n}"
+            return source + "VStack {\n\(views(["n"], 3, 2))\nPart2(a: <<\(value(["n"], 2))>>)\n}"
         }
     }
 
-    static func compile(_ source: String, bindsArguments: Bool, libraries: LoomLibraries = .standard) throws -> Document {
-        var lexer = Lexer(source)
-        var parser = Parser(try lexer.documentTokens())
-        var codegen = Codegen(file: try parser.file(), includesSourceMap: false)
-        codegen.bindsArguments = bindsArguments
-        codegen.libraries = libraries
-        return try codegen.run(sourceIsModule: false)
-    }
+    static func separately(_ argument: String) -> String { "(random(1) < 2 ? \(argument) : nil)" }
 
     private struct Shown: Equatable {
         let kind: NodeKind
@@ -400,19 +400,21 @@ final class ComponentArgumentTests: XCTestCase {
         var bound = 0, compared = 0
         for _ in 0..<600 {
             let source = generator.document()
-            let results = [true, false].map { shares in Result { try Self.compile(source, bindsArguments: shares) } }
+            let texts = [("", ""), ("(random(1) < 2 ? ", " : nil)")].map {
+                source.replacingOccurrences(of: "<<", with: $0.0).replacingOccurrences(of: ">>", with: $0.1)
+            }
+            let results = texts.map { text in Result { try LoomCompiler.compile(text) } }
             guard case let .success(shared) = results[0], case let .success(plain) = results[1] else {
-                if case .success = results[1] { XCTFail("no longer compiles\n\(source)") }
+                if case .success = results[1] { XCTFail("no longer compiles\n\(texts[0])") }
                 continue
             }
-            let binds = { (document: Document) in document.nodes.reduce(0) { $1.kind == .bind ? $0 + 1 : $0 } }
             compared += 1
             if binds(shared) > binds(plain) { bound += 1 }
             let runtimes = try [shared, plain].map { LoomRuntime(document: try Document(data: $0.encoded())) }
             func check(_ step: String) {
                 for runtime in runtimes { _ = runtime.flush() }
                 let shown = runtimes.map { Shown.unwrapped($0.root) }
-                XCTAssertTrue(shown[0] == shown[1], "\(step)\n\(source)")
+                XCTAssertTrue(shown[0] == shown[1], "\(step)\n\(texts[0])")
             }
             check("opened")
             for (step, change) in [("n", Value.int(1)), ("flag", .bool(false)), ("items", .list([.int(4), .int(1), .int(2)])), ("other", .record(["size": .int(2)])), ("n", .null), ("items", .list([])), ("other", .int(3)), ("flag", .bool(true)), ("n", .int(6))] {

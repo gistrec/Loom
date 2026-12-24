@@ -69,7 +69,7 @@ final class ParameterEmissionTests: XCTestCase {
             let name = ownParameterForEachUse ? "\(use)\(index)" : "\(use)"
             if !parameters.contains(name) {
                 parameters.append(name)
-                arguments.append("\(name): \(use == "a" ? a : b)")
+                arguments.append("\(name): " + ComponentArgumentTests.separately(use == "a" ? a : b))
             }
             body += name + piece.dropFirst()
         }
@@ -83,8 +83,8 @@ final class ParameterEmissionTests: XCTestCase {
             generator.usesMatch = round % 2 == 1
             let types = generator.usesMatch ? Self.stepHeader : ""
             let a = generator.expression(1 + generator.next(3)), b = generator.expression(1 + generator.next(2))
-            let expected = Result { try ComponentArgumentTests.compile(types + Self.document(a, b, ownParameterForEachUse: true), bindsArguments: false).encoded() }
-            let shared = Result { try ComponentArgumentTests.compile(types + Self.document(a, b, ownParameterForEachUse: false), bindsArguments: false).encoded() }
+            let expected = Result { try LoomCompiler.compile(types + Self.document(a, b, ownParameterForEachUse: true)).encoded() }
+            let shared = Result { try LoomCompiler.compile(types + Self.document(a, b, ownParameterForEachUse: false)).encoded() }
             XCTAssertEqual(try? shared.get(), try? expected.get(), "\(a), \(b)")
             if case .success = expected { compared += 1 }
         }
