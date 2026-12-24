@@ -1348,6 +1348,9 @@ public final class LoomRuntime {
     deinit {
         stopSources()
         asyncState?.cancelAll(close: true)
+        if storedTrust == .app, fusedCount > adoptedFuses {
+            prepared?.publish(.init(exprs: fusedExprs, state: fuseState.map { $0 == LoomRuntime.treeReady ? $0 : 0 }, count: fusedCount))
+        }
     }
 
     public var defaultAwaitTimeout: Double {
@@ -2406,6 +2409,8 @@ public final class LoomRuntime {
     private let exprs: [Expr]
     private var fusedExprs: [Expr] = []
     private var fuseState: [UInt8] = []
+    private var fusedCount = 0
+    private var adoptedFuses = 0
     private var propPlanIndex: [Int32] = []
     private var propPlanList: [NodePropPlan] = []
 
@@ -2599,6 +2604,7 @@ public final class LoomRuntime {
             fuseState[i] = LoomRuntime.treeReady
             if fusedExprs.isEmpty { fusedExprs = exprs }
             fusedExprs[i] = exprs[i].fusing()
+            fusedCount += 1
             for c in exprs[i].callees() { pending.append(c.index) }
         }
     }
@@ -2870,6 +2876,12 @@ public final class LoomRuntime {
         self.document = document
         self.libraries = libraries
         storedTrust = trust
+        if trust == .app, let fused = prepared?.fusedExprs() {
+            fusedExprs = fused.exprs
+            fuseState = fused.state
+            fusedCount = fused.count
+            adoptedFuses = fused.count
+        }
         self.lazyAllowed = lazy
         self.exprs = document.exprs
         self.nodes = document.nodes
