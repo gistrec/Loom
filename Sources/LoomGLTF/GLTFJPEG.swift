@@ -50,7 +50,7 @@ struct GLTFJPEG {
         guard bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
         var jpeg = GLTFJPEG(bytes: bytes, maxSourcePixels: maxSourcePixels, maxDimension: maxDimension, maxBytes: maxBytes)
         guard jpeg.readSegments() else { return nil }
-        return jpeg.image()
+        return jpeg.image(maxDimension: maxDimension)
     }
 
     private init(bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int, maxBytes: Int) {
@@ -368,7 +368,7 @@ struct GLTFJPEG {
         return planes.map(\.name) == [82, 71, 66]
     }
 
-    private mutating func image() -> GLTFPNG.Image {
+    private mutating func image(maxDimension: Int) -> GLTFPNG.Image {
         for index in planes.indices where isProgressive {
             planes[index].samples = GLTFJPEGTransform.samples(planes[index].coefficients, planes[index].table, columns: planes[index].columns, rows: planes[index].rows)
             planes[index].coefficients = []
