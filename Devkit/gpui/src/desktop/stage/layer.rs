@@ -657,6 +657,19 @@ mod tests {
     }
 
     #[test]
+    fn a_drawn_layer_shows_every_color_and_alpha_as_it_was_drawn() {
+        let drawn: Vec<_> = (0..=255).flat_map(|a| (0..=255).map(move |c: u8| [c, 255 - c, c / 2, a])).collect();
+        let image = soft::bitmap(256, 256, drawn.as_flattened().to_vec()).unwrap();
+        let on_screen = |channel: u8, alpha: u8| {
+            if image.is_premultiplied(0) { channel } else { ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8 }
+        };
+        for ([r, g, b, a], shown) in drawn.into_iter().zip(image.as_bytes(0).unwrap().as_chunks::<4>().0) {
+            assert_eq!([shown[0], shown[1], shown[2]].map(|channel| on_screen(channel, shown[3])), [b, g, r].map(|channel| channel.min(a)));
+            assert_eq!(shown[3], a);
+        }
+    }
+
+    #[test]
     fn specks_overlap_like_single_quads() {
         let _guard = exclusive();
         let row = |count: usize, step: f32| (0..count).map(|i| LoomSpeck { x: 5. + i as f32 * step, y: 7., w: 1., h: 1., color: 0xffffffff }).collect::<Vec<_>>();
@@ -706,7 +719,7 @@ mod shots {
     use super::*;
     use super::super::{STAGE, loom_blend, loom_clip_pop, loom_clip_push, loom_group_begin, loom_group_end, loom_group_next, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad, loom_smooth_corners, loom_text_paint};
     use super::super::soft::{loom_turn_begin, loom_turn_end};
-    use crate::desktop::{blend::capture::{near, quad, shot, shot_at}, glass::loom_glass, text::{loom_text_begin, loom_text_end, loom_text_line, loom_text_span}};
+    use crate::desktop::{blend::capture::{near, quad, shot, shot_at}, glass::{loom_glass, set_window_effects}, text::{loom_text_begin, loom_text_end, loom_text_line, loom_text_span}};
     use std::cell::Cell;
 
     fn card(badge: Option<f32>) {
@@ -957,6 +970,20 @@ mod shots {
         let most = boxed.pixels().zip(whole.pixels()).flat_map(|(a, b)| a.0.into_iter().zip(b.0)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
         assert!(most <= 3, "{most}");
         near(&whole, 5., 5., 0xffcc00, 1).unwrap();
+    }
+
+    #[test]
+    fn a_clear_part_of_a_mixed_view_has_the_same_color_with_and_without_effects() {
+        fn mixed(effects: bool) {
+            set_window_effects(effects);
+            quad(0., 0., 60., 0x808080ff);
+            assert!(loom_fade_begin());
+            quad(10., 10., 40., 0x80000080);
+            assert!(loom_mix_end(1, false, 1.));
+        }
+        for draw in [(|| mixed(true)) as fn(), || mixed(false)] {
+            near(&shot("mixed-clear", 60., draw), 30., 30., 0x604040, 1).unwrap();
+        }
     }
 
     #[test]
