@@ -705,8 +705,12 @@ struct GLTFDocument {
         if let found = finishTextures[key] { return found }
         finishTextures[key] = -1
         guard textures.count < limits.maxTextures else { return -1 }
-        let shade = try key.occlusion.flatMap { try surfaceImage($0) }, gloss = try key.metalRough.flatMap { try surfaceImage($0) }
-        guard gloss != nil || key.metalRough == nil, let packed = GLTFFinish.packed(occlusion: shade, strength: strength, metalRough: gloss),
+        let isShared = key.occlusion == key.metalRough
+        let shadeData = try isShared ? nil : key.occlusion.flatMap { try imageData($0) }, glossData = try key.metalRough.flatMap { try imageData($0) }
+        let room = limits.maxTextureBytes - textureBytes, gloss = glossData.flatMap { surfaceImage($0, maxBytes: room) }
+        guard gloss != nil || key.metalRough == nil else { return -1 }
+        let shade = isShared ? gloss : shadeData.flatMap { surfaceImage($0, maxBytes: gloss == nil ? room : .max) }
+        guard let packed = GLTFFinish.packed(occlusion: shade, strength: strength, metalRough: gloss),
               textureBytes + packed.pixels.count <= limits.maxTextureBytes else { return -1 }
         let index = Int32(textures.count)
         textures.append(packed)
@@ -715,8 +719,8 @@ struct GLTFDocument {
         return index
     }
 
-    private func surfaceImage(_ image: Int) throws -> ModelPreviewPayload.Texture? {
-        try imageData(image).flatMap { GLTFImages.rgba($0, maxDimension: limits.maxTextureDimension, maxSourcePixels: options.maxSourceImagePixels, keepsAlpha: false) }
+    private func surfaceImage(_ data: Data, maxBytes: Int) -> ModelPreviewPayload.Texture? {
+        GLTFImages.rgba(data, maxDimension: limits.maxTextureDimension, maxSourcePixels: options.maxSourceImagePixels, maxBytes: maxBytes, keepsAlpha: false)
     }
 
     private func imageIndex(forTexture ti: Int) -> Int? {
@@ -750,7 +754,8 @@ struct GLTFDocument {
         textureForImage[key] = -1
         let sibling = textureForImage[TextureKey(image: ii, keepsAlpha: !keepsAlpha)] ?? -1
         guard sibling >= 0 || textures.count < limits.maxTextures, let data = try imageData(ii),
-              let decoded = GLTFImages.rgba(data, maxDimension: limits.maxTextureDimension, maxSourcePixels: options.maxSourceImagePixels, keepsAlpha: keepsAlpha) else { return -1 }
+              let decoded = GLTFImages.rgba(data, maxDimension: limits.maxTextureDimension, maxSourcePixels: options.maxSourceImagePixels,
+                                               maxBytes: sibling >= 0 ? .max : limits.maxTextureBytes - textureBytes, keepsAlpha: keepsAlpha) else { return -1 }
         if sibling >= 0, textures[Int(sibling)] == decoded {
             textureForImage[key] = sibling
             return sibling

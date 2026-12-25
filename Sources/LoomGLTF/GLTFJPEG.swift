@@ -30,6 +30,8 @@ struct GLTFJPEG {
 
     private let bytes: [UInt8]
     private let maxSourcePixels: Int
+    private let maxDimension: Int
+    private let maxBytes: Int
     private var cursor = 2
     private var width = 0
     private var height = 0
@@ -44,16 +46,18 @@ struct GLTFJPEG {
     private var isJFIF = false
     private var adobeTransform: UInt8?
 
-    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max) -> GLTFPNG.Image? {
+    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, maxBytes: Int = .max) -> GLTFPNG.Image? {
         guard bytes.count > 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
-        var jpeg = GLTFJPEG(bytes: bytes, maxSourcePixels: maxSourcePixels)
+        var jpeg = GLTFJPEG(bytes: bytes, maxSourcePixels: maxSourcePixels, maxDimension: maxDimension, maxBytes: maxBytes)
         guard jpeg.readSegments() else { return nil }
-        return jpeg.image(maxDimension: maxDimension)
+        return jpeg.image()
     }
 
-    private init(bytes: [UInt8], maxSourcePixels: Int) {
+    private init(bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int, maxBytes: Int) {
         self.bytes = bytes
         self.maxSourcePixels = maxSourcePixels
+        self.maxDimension = maxDimension
+        self.maxBytes = maxBytes
     }
 
     private func number(_ index: Int) -> Int { Int(bytes[index]) << 8 | Int(bytes[index + 1]) }
@@ -106,6 +110,7 @@ struct GLTFJPEG {
         width = number(start + 3)
         let count = Int(bytes[start + 5])
         guard width >= 1, height >= 1, width <= 16384, height <= 16384, width * height <= maxSourcePixels,
+              GLTFPNG.Image.fits(width: width, height: height, maxDimension: maxDimension, maxBytes: maxBytes),
               count == 1 || count == 3, body.count == 6 + count * 3 else { return false }
         self.isProgressive = isProgressive
         var found = (0..<count).map { index -> Plane in
@@ -363,7 +368,7 @@ struct GLTFJPEG {
         return planes.map(\.name) == [82, 71, 66]
     }
 
-    private mutating func image(maxDimension: Int) -> GLTFPNG.Image {
+    private mutating func image() -> GLTFPNG.Image {
         for index in planes.indices where isProgressive {
             planes[index].samples = GLTFJPEGTransform.samples(planes[index].coefficients, planes[index].table, columns: planes[index].columns, rows: planes[index].rows)
             planes[index].coefficients = []

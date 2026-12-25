@@ -9,7 +9,7 @@ final class GLTFSurfaceMapTests: XCTestCase {
         Data(try XCTUnwrap(LoomPortablePNG.encodeRGBA(width: width, height: height, pixels: pixels)))
     }
 
-    private func model(_ material: [String: Any], images: [Data], sets: [String] = ["TEXCOORD_0"]) throws -> ModelPreviewPayload {
+    private func model(_ material: [String: Any], images: [Data], sets: [String] = ["TEXCOORD_0"], options: GLTFImportOptions = .standard) throws -> ModelPreviewPayload {
         var w = GLTFWriter()
         var attributes = ["POSITION": w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true)]
         for (i, set) in sets.enumerated() { attributes[set] = w.floats([0, 0, 1, 0, Float(i), 1], type: "VEC2") }
@@ -18,7 +18,7 @@ final class GLTFSurfaceMapTests: XCTestCase {
         w.meshes = [["primitives": [["attributes": attributes, "material": 0]]]]
         w.nodes = [["mesh": 0]]
         w.sceneNodes = [0]
-        let payload = try GLTFImporter.payload(from: w.glb())
+        let payload = try GLTFImporter.payload(from: w.glb(), options: options)
         XCTAssertNoThrow(try payload.validate(limits: .standard))
         XCTAssertEqual(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard), payload)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(payload.estimatedEncodedBytes()), payload.encoded().count)
@@ -142,5 +142,85 @@ final class GLTFSurfaceMapTests: XCTestCase {
             XCTAssertThrowsError(try payload.validate(limits: .standard))
             XCTAssertThrowsError(try ModelPreviewPayload.decode(payload.encoded(), limits: .standard))
         }
+    }
+
+    private func painted(_ images: [Data], _ options: GLTFImportOptions = .standard) throws -> ModelPreviewPayload {
+        var w = GLTFWriter()
+        let position = w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true), coordinates = w.floats([0, 0, 1, 0, 0, 1], type: "VEC2")
+        for (i, image) in images.enumerated() { w.materials.append(["pbrMetallicRoughness": ["baseColorTexture": ["index": w.image(png: image)]], "name": "\(i)"]) }
+        w.meshes = [["primitives": images.indices.map { ["attributes": ["POSITION": position, "TEXCOORD_0": coordinates], "material": $0] }]]
+        w.nodes = [["mesh": 0]]
+        w.sceneNodes = [0]
+        return try GLTFImporter.payload(from: w.glb(), options: options)
+    }
+
+    func testAnImageOfEveryFormatIsKeptOnlyWhenItFits() throws {
+        var dds = [UInt8](repeating: 0, count: 136)
+        for (place, value) in [(0, 0x44), (1, 0x44), (2, 0x53), (3, 0x20), (4, 124), (12, 4), (16, 4), (76, 32), (80, 4), (84, 0x44), (85, 0x58), (86, 0x54), (87, 0x31)] as [(Int, UInt8)] { dds[place] = value }
+        let texts = ["jpeg": "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYyLjI4LjEwMQD/2wBDAAgKCgsKCw0NDQ0NDRAPEBAQEBAQEBAQEBASEhIVFRUSEhIQEBISFBQVFRcXFxUVFRUXFxkZGR4eHBwjIyQrKzP/xABNAAEBAAAAAAAAAAAAAAAAAAAABgEBAQEAAAAAAAAAAAAAAAAAAAUGEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgABAAIAwESAAISAAMSAP/aAAwDAQACEQMRAD8AmxohBH//2Q==",
+                     "lossy": "UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoIAAQAB0CWJaACdAFAAAD+3hI2a+wxJe5aKAQA", "lossless": "UklGRiIAAABXRUJQVlA4TBYAAAAvAQAAEA9wMvaDIV/GbQBDGhWI6H8A",
+                     "ktx2": "q0tUWCAyMLsNChoKAAAAAAEAAAAYAAAAEAAAAAAAAAAAAAAAAQAAAAEAAAABAAAAaAAAACwAAACUAAAAVAAAAOgAAAAAAAAAhgAAAAAAAABuAQAAAAAAAAIAAAAAAAAAAAAAAAAAAAAsAAAAAAAAAAIAKACjAQEAAwMAAAgAAAAAAAAAAAA/AwAAAAAAAAAA/////ywAAABLVFh3cml0ZXIAa3R4IGNyZWF0ZSB2NC40LjIgLyBsaWJrdHggdjQuNC4yAB4AAABLVFh3cml0ZXJTY1BhcmFtcwAtLXFsZXZlbCA2MAAAAAYAAQAsAAAABQAAAC0AAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAHwAwAAAAAAABSTABTAgAAAABAUNIBGAAzAAAAAAAASBEAJgAAAAAAABCGMiQnJycHYMCUAAAAAAAAslImAEwAAAAAAAAgCAETAQAAAAAASBsLYCIAAAAAAACpAAQA8Qc="]
+        var images = try texts.mapValues { try XCTUnwrap(Data(base64Encoded: $0)) }
+        images["dds"] = Data(dds)
+        images["png"] = try png(6, 5, [UInt8](repeating: 90, count: 120))
+        for (name, image) in images {
+            for side in [1024, 5, 1] {
+                var options = GLTFImportOptions.standard
+                options.limits.maxTextureDimension = side
+                let whole = try painted([image], options), texture = try XCTUnwrap(whole.textures.first, "\(name) \(side)")
+                options.limits.maxTextureBytes = texture.width * texture.height * 4
+                XCTAssertEqual(try painted([image], options), whole, "\(name) \(side)")
+                options.limits.maxTextureBytes -= 1
+                let bare = try painted([image], options)
+                XCTAssertEqual(bare.textures, [], "\(name) \(side)")
+                XCTAssertEqual(bare.materials[0].texture, -1, "\(name) \(side)")
+            }
+        }
+    }
+
+    func testASmallerImageFollowsOneWithoutRoom() throws {
+        let small = try png(1, 1, [1, 2, 3, 255]), large = try png(3, 3, [UInt8](repeating: 90, count: 36)), last = try png(2, 1, [4, 5, 6, 255, 7, 8, 9, 255])
+        var options = GLTFImportOptions.standard
+        options.limits.maxTextureBytes = 12
+        let payload = try painted([small, large, last], options)
+        XCTAssertEqual(payload.materials.map(\.texture), [0, -1, 1])
+        XCTAssertEqual(payload.textures.map { [UInt8]($0.pixels) }, [[1, 2, 3, 255], [4, 5, 6, 255, 7, 8, 9, 255]])
+    }
+
+    func testMapsWithoutRoomAreAveraged() throws {
+        let gloss = try png(2, 1, [9, 102, 51, 255, 9, 102, 51, 255]), shade = try png(1, 1, [128, 0, 0, 255])
+        for strength in [1, 0.5] {
+            for occlusion in [0, 1] {
+                let material: [String: Any] = ["occlusionTexture": ["index": occlusion, "strength": strength], "pbrMetallicRoughness": ["metallicRoughnessTexture": ["index": 0]]]
+                var options = GLTFImportOptions.standard
+                options.limits.maxTextureBytes = 8
+                XCTAssertEqual(try model(material, images: [gloss, shade], options: options).textures.count, 1)
+                options.limits.maxTextureBytes = 7
+                let bare = try model(material, images: [gloss, shade], options: options)
+                XCTAssertEqual(bare.textures, [])
+                XCTAssertEqual(bare.materials[0].finishTexture, -1)
+                XCTAssertEqual([bare.materials[0].roughness, bare.materials[0].metalness].map { ($0 * 100).rounded() }, [40, 20])
+            }
+        }
+    }
+
+    func testOneImageWithWeakerOcclusionIsReadOnce() throws {
+        var w = GLTFWriter()
+        let attributes = ["POSITION": w.floats([0, 0, 0, 1, 0, 0, 0, 1, 0], type: "VEC3", minMax: true), "TEXCOORD_0": w.floats([0, 0, 1, 0, 0, 1], type: "VEC2")]
+        w.images = [["uri": "surface.png"]]
+        w.textures = [["source": 0]]
+        w.materials = [["occlusionTexture": ["index": 0, "strength": 0.5], "pbrMetallicRoughness": ["metallicRoughnessTexture": ["index": 0]]]]
+        w.meshes = [["primitives": [["attributes": attributes, "material": 0]]]]
+        w.nodes = [["mesh": 0]]
+        w.sceneNodes = [0]
+        let image = try png(2, 1, [0, 20, 30, 255, 155, 50, 60, 255])
+        var reads = 0, options = GLTFImportOptions.standard
+        options.resolveURI = { _ in
+            reads += 1
+            return image
+        }
+        let payload = try GLTFImporter.payload(from: w.glb(), options: options)
+        XCTAssertEqual([UInt8](payload.textures[0].pixels), [128, 20, 30, 255, 205, 50, 60, 255])
+        XCTAssertEqual(reads, 1)
     }
 }
