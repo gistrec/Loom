@@ -284,6 +284,19 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertGreaterThan(yellow.count, 100)
     }
 
+    func testTheEmojiAgainstItsPlace() throws {
+        prepareDesktopText()
+        for emoji in ["👍", "❤️", "🔥", "😁"] {
+            for side in [12, 16, 20] as [CGFloat] {
+                let label = LoomCoreTextBackend.Label(emoji, font: LoomFont.systemFont(ofSize: side - 1), color: .black), whole = side + 10
+                let picture = try XCTUnwrap(label.picture(size: CGSize(width: whole, height: whole), at: CGPoint(x: (whole - label.size.width) / 2, y: (whole - label.size.height) / 2), scale: 2))
+                let ink = (0 ..< picture.width * picture.height).filter { picture.pixels[$0 / picture.width * picture.bytesPerRow + $0 % picture.width * 4 + 3] > 127 }
+                let columns = ink.map { $0 % picture.width - 10 }, rows = ink.map { $0 / picture.width - 10 }
+                print("place", emoji, side, "label", label.size, "ink", columns.min() ?? 0, columns.max() ?? 0, rows.min() ?? 0, rows.max() ?? 0)
+            }
+        }
+    }
+
     func testALabelBecomesAPicture() throws {
         prepareDesktopText()
         let label = LoomCoreTextBackend.Label("Hi", font: LoomFont.systemFont(ofSize: 20), color: LoomColor(red: 1, green: 0, blue: 0, alpha: 1))
