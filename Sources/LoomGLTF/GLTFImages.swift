@@ -11,8 +11,8 @@ enum GLTFImages {
         return b == GLTFKTX2.identifier || b.starts(with: GLTFDDS.identifier)
     }
 
-    static func rgba(_ data: Data, maxDimension: Int, maxSourcePixels: Int, keepsAlpha: Bool) -> ModelPreviewPayload.Texture? {
+    static func rgba(_ data: Data, maxDimension: Int, maxSourcePixels: Int, maxBytes: Int = .max, keepsAlpha: Bool) -> ModelPreviewPayload.Texture? {
         guard maxDimension >= 1, sniff(data) else { return nil }
-        return GLTFTextureDecoder.rgba(data, maxDimension: maxDimension, maxSourcePixels: maxSourcePixels, keepsAlpha: keepsAlpha)
+        return GLTFTextureDecoder.rgba(data, maxDimension: maxDimension, maxSourcePixels: maxSourcePixels, maxBytes: maxBytes, keepsAlpha: keepsAlpha)
     }
 }

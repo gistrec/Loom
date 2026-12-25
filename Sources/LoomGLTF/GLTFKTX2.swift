@@ -30,8 +30,9 @@ struct GLTFKTX2 {
     private let model: UInt8
     private let channels: [UInt8]
 
-    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, keepsAlpha: Bool = true) -> GLTFPNG.Image? {
-        guard let file = GLTFKTX2(bytes, maxDimension: maxDimension), file.level.width * file.level.height <= maxSourcePixels else { return nil }
+    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, maxBytes: Int = .max, keepsAlpha: Bool = true) -> GLTFPNG.Image? {
+        guard let file = GLTFKTX2(bytes, maxDimension: maxDimension), file.level.width * file.level.height <= maxSourcePixels,
+              GLTFPNG.Image.fits(width: file.level.width, height: file.level.height, maxDimension: maxDimension, maxBytes: maxBytes) else { return nil }
         switch (file.model, file.scheme) {
         case (163, 1):
             guard let slices = file.slices() else { return nil }

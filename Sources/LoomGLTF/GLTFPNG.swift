@@ -29,9 +29,10 @@ struct GLTFPNG {
     private var colors: [UInt8] = []
     private var clear: [UInt8] = []
 
-    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, keepsAlpha: Bool = true) -> Image? {
+    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, maxBytes: Int = .max, keepsAlpha: Bool = true) -> Image? {
         guard bytes.count > 33, bytes.starts(with: signature), number(bytes, 8) == 13, number(bytes, 12) == header,
-              var png = GLTFPNG(header: bytes[16..<29], maxSourcePixels: maxSourcePixels, keepsAlpha: keepsAlpha) else { return nil }
+              var png = GLTFPNG(header: bytes[16..<29], maxSourcePixels: maxSourcePixels, keepsAlpha: keepsAlpha),
+              Image.fits(width: png.width, height: png.height, maxDimension: maxDimension, maxBytes: maxBytes) else { return nil }
         var compressed: [UInt8] = []
         var cursor = 8
         var isFinished = false
@@ -314,6 +315,17 @@ struct GLTFPNG {
 }
 
 extension GLTFPNG.Image {
+    static func fits(width: Int, height: Int, maxDimension: Int, maxBytes: Int) -> Bool {
+        let size = size(width: width, height: height, maxDimension: maxDimension)
+        return size.width * size.height * 4 <= maxBytes
+    }
+
+    private static func size(width: Int, height: Int, maxDimension: Int) -> (width: Int, height: Int) {
+        guard maxDimension >= 1, max(width, height) > maxDimension else { return (width, height) }
+        let scale = Double(maxDimension) / Double(max(width, height))
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+    }
+
     static func render(width: Int, height: Int, maxDimension: Int, row draw: (Int, inout [UInt8], Int) -> Void) -> Self {
         guard maxDimension >= 1, max(width, height) > maxDimension else {
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -322,9 +334,7 @@ extension GLTFPNG.Image {
         }
         var pixels = [UInt8](repeating: 0, count: width * 4)
         var current = -1
-        let scale = Double(maxDimension) / Double(max(width, height))
-        let outWidth = max(1, Int((Double(width) * scale).rounded()))
-        let outHeight = max(1, Int((Double(height) * scale).rounded()))
+        let (outWidth, outHeight) = size(width: width, height: height, maxDimension: maxDimension)
         let (colStarts, colSources, colWeights) = Self.flatShares(width, outWidth)
         let rows = Self.shares(height, outHeight)
         var output = [UInt8](repeating: 0, count: outWidth * outHeight * 4)

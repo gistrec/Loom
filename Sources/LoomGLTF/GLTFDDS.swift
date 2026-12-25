@@ -35,7 +35,7 @@ struct GLTFDDS: GLTFBlockRows {
     private let columns: Int
     private var offset: Int
 
-    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, keepsAlpha: Bool = true) -> GLTFPNG.Image? {
+    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, maxBytes: Int = .max, keepsAlpha: Bool = true) -> GLTFPNG.Image? {
         func word(_ at: Int) -> Int { GLTFWebP.number(bytes, at, 4) }
         guard bytes.count >= 128, bytes.starts(with: identifier), word(4) == 124,
               word(76) == 32, word(80) & 4 != 0, word(112) & 0x20FE00 == 0,
@@ -67,7 +67,8 @@ struct GLTFDDS: GLTFBlockRows {
             if max(w, h) >= maxDimension { selected = (w, h, cursor) }
             cursor += length
         }
-        guard selected.width * selected.height <= maxSourcePixels else { return nil }
+        guard selected.width * selected.height <= maxSourcePixels,
+              GLTFPNG.Image.fits(width: selected.width, height: selected.height, maxDimension: maxDimension, maxBytes: maxBytes) else { return nil }
         let blocks = Self(bytes: bytes, format: format, columns: (selected.width + 3) / 4, offset: selected.start)
         return blocks.image(width: selected.width, height: selected.height, maxDimension: maxDimension, keepsAlpha: keepsAlpha && !opaque)
     }
