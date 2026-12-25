@@ -6,7 +6,7 @@ struct GLTFWebP {
     private static let lossy: UInt32 = 0x5650_3820
     private static let lossless: UInt32 = 0x5650_384C
 
-    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, keepsAlpha: Bool = true) -> GLTFPNG.Image? {
+    static func rgba(_ bytes: [UInt8], maxSourcePixels: Int, maxDimension: Int = .max, maxBytes: Int = .max, keepsAlpha: Bool = true) -> GLTFPNG.Image? {
         guard bytes.count >= 20, tag(bytes, 0) == riff, tag(bytes, 8) == webp else { return nil }
         let end = number(bytes, 4, 4) + 8
         guard end <= bytes.count else { return nil }
@@ -27,7 +27,8 @@ struct GLTFWebP {
                 alphaBody = alphaBody ?? chunk
             case lossy:
                 guard var frame = GLTFWebPLossy(bytes, chunk, maxSourcePixels: maxSourcePixels),
-                      canvas.map({ $0 == (frame.width, frame.height) }) ?? true else { return nil }
+                      canvas.map({ $0 == (frame.width, frame.height) }) ?? true,
+                      GLTFPNG.Image.fits(width: frame.width, height: frame.height, maxDimension: maxDimension, maxBytes: maxBytes) else { return nil }
                 var opacity: [UInt8] = []
                 if let alphaBody {
                     guard let plane = opacityPlane(bytes, alphaBody, width: frame.width, height: frame.height) else { return nil }
@@ -36,7 +37,7 @@ struct GLTFWebP {
                 guard frame.decode() else { return nil }
                 return frame.image(opacity: keepsAlpha ? opacity : [], maxDimension: maxDimension)
             case lossless:
-                return losslessImage(bytes, chunk, canvas, maxSourcePixels: maxSourcePixels, maxDimension: maxDimension, keepsAlpha: keepsAlpha)
+                return losslessImage(bytes, chunk, canvas, maxSourcePixels: maxSourcePixels, maxDimension: maxDimension, maxBytes: maxBytes, keepsAlpha: keepsAlpha)
             default:
                 guard canvas != nil else { return nil }
             }
@@ -53,12 +54,13 @@ struct GLTFWebP {
         bytes[index..<(index + 4)].reduce(0) { $0 << 8 | UInt32($1) }
     }
 
-    private static func losslessImage(_ bytes: [UInt8], _ chunk: Range<Int>, _ canvas: (width: Int, height: Int)?, maxSourcePixels: Int, maxDimension: Int, keepsAlpha: Bool) -> GLTFPNG.Image? {
+    private static func losslessImage(_ bytes: [UInt8], _ chunk: Range<Int>, _ canvas: (width: Int, height: Int)?, maxSourcePixels: Int, maxDimension: Int, maxBytes: Int, keepsAlpha: Bool) -> GLTFPNG.Image? {
         var reader = GLTFWebPBits(bytes, chunk)
         guard reader.bits(8) == 0x2F else { return nil }
         let width = reader.bits(14) + 1
         let height = reader.bits(14) + 1
         guard reader.bits(4) & 14 == 0, !reader.isOverrun, width * height <= maxSourcePixels, canvas.map({ $0 == (width, height) }) ?? true,
+              GLTFPNG.Image.fits(width: width, height: height, maxDimension: maxDimension, maxBytes: maxBytes),
               let colors = GLTFWebPLossless.pixels(&reader, width: width, height: height) else { return nil }
         return GLTFPNG.Image.render(width: width, height: height, maxDimension: maxDimension) { row, pixels, start in
             let source = row * width
