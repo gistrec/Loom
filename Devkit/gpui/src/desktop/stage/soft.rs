@@ -870,7 +870,7 @@ fn combine(map: &mut Pixmap, layer: Layer, kept: &[Pixmap]) {
 pub(super) fn swap_red_and_blue(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let [first, green, third, alpha] = pixel.map(u32::from);
-        *pixel = (third.min(alpha) | green.min(alpha) << 8 | first.min(alpha) << 16 | alpha << 24).to_le_bytes();
+        *pixel = (third | green << 8 | first << 16 | alpha << 24).to_le_bytes();
     }
 }
 
