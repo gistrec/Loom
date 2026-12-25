@@ -275,6 +275,15 @@ final class DesktopStageTests: XCTestCase {
         XCTAssertEqual(view.shownOpacity(of: item), 0.75)
     }
 
+    func testAReactionEmojiHasColour() throws {
+        prepareDesktopText()
+        let size = CGSize(width: 16, height: 16), label = LoomCoreTextBackend.Label("👍", font: LoomFont.systemFont(ofSize: 15), color: .black)
+        let picture = try XCTUnwrap(label.picture(size: size, at: CGPoint(x: (size.width - label.size.width) / 2, y: (size.height - label.size.height) / 2), scale: 2))
+        print("label size", label.size, "pixels", picture.width, picture.height, picture.bytesPerRow, "probe:" + Data(picture.pixels).base64EncodedString())
+        let yellow = stride(from: 0, to: picture.pixels.count, by: 4).filter { picture.pixels[$0 + 3] > 200 && picture.pixels[$0 + 2] > 180 && picture.pixels[$0 + 1] > 120 && picture.pixels[$0] < 120 }
+        XCTAssertGreaterThan(yellow.count, 100)
+    }
+
     func testALabelBecomesAPicture() throws {
         prepareDesktopText()
         let label = LoomCoreTextBackend.Label("Hi", font: LoomFont.systemFont(ofSize: 20), color: LoomColor(red: 1, green: 0, blue: 0, alpha: 1))
