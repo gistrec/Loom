@@ -861,16 +861,20 @@ fn combine(map: &mut Pixmap, layer: Layer, kept: &[Pixmap]) {
     }
 }
 
+pub(super) fn swap_red_and_blue(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let [first, green, third, alpha] = pixel.map(u32::from);
+        *pixel = (third.min(alpha) | green.min(alpha) << 8 | first.min(alpha) << 16 | alpha << 24).to_le_bytes();
+    }
+}
+
 fn source<'a>(sources: &'a mut Sources, data: &Arc<RenderImage>, most: u32) -> Option<&'a Pixmap> {
     let key = (data.id.0, most);
     if !sources.pictures.contains_key(&key) {
         let size = data.size(0);
         let size = (u32::try_from(size.width.0).ok()?, u32::try_from(size.height.0).ok()?);
         let (width, height, mut small) = blur::reduce_to(most, data.as_bytes(0)?.as_chunks::<4>().0, size, data.is_premultiplied(0));
-        for pixel in small.as_chunks_mut::<4>().0 {
-            let [b, g, r, a] = pixel.map(u32::from);
-            *pixel = (r.min(a) | g.min(a) << 8 | b.min(a) << 16 | a << 24).to_le_bytes();
-        }
+        swap_red_and_blue(&mut small);
         let map = Pixmap::from_vec(small, IntSize::from_wh(width, height)?)?;
         sources.pictures.insert(key, Source { map, used: true });
     }
@@ -1037,10 +1041,8 @@ pub(in crate::desktop) fn round_channel(value: f32) -> u8 {
 }
 
 pub(super) fn bitmap(width: u32, height: u32, mut pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let image = BgraImage::from_premultiplied_bgra(width, height, pixels).ok()?;
+    swap_red_and_blue(&mut pixels);
+    let image = BgraImage::keep_premultiplied(width, height, pixels).ok()?;
     Some(Arc::new(RenderImage::from_frames([ImageFrame { image, delay: Duration::ZERO }])))
 }
 
@@ -2569,7 +2571,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &frame(&green).1));
         let half = painted(10, 5, [200, 100, 0, 128]);
         let [b, g, r, a] = at(&frame(&half).1, 0.25, 0.5);
-        assert!(b.abs_diff(200) < 3 && g.abs_diff(100) < 3 && r == 0 && a.abs_diff(128) < 2, "{b} {g} {r} {a}");
+        assert!(b.abs_diff(100) < 3 && g.abs_diff(50) < 3 && r == 0 && a.abs_diff(128) < 2, "{b} {g} {r} {a}");
         assert_eq!((held(), Arc::strong_count(&green), Arc::strong_count(&half)), (2, 1, 1));
         assert_eq!(sweep(), 0);
         start();
@@ -2629,7 +2631,7 @@ mod tests {
         };
         assert_eq!(frame(1.), [0, 128, 0, 255]);
         let [b, g, r, a] = frame(0.5);
-        assert!(b == 0 && g.abs_diff(128) < 3 && r == 0 && a.abs_diff(128) < 2, "{b} {g} {r} {a}");
+        assert!(b == 0 && g.abs_diff(64) < 3 && r == 0 && a.abs_diff(128) < 2, "{b} {g} {r} {a}");
         assert_eq!(sweep(), 0);
         reset();
     }
