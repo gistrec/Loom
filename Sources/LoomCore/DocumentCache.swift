@@ -79,6 +79,9 @@ final class LoomPreparedDocument {
     fileprivate let exprCount: Int
     fileprivate var speculative: [CachedKernel?] = []
     fileprivate var plain: [Int: CachedKernel] = [:]
+    fileprivate var costlyCalls: [Int: LoomCostlyCall] = [:]
+    fileprivate var results: [LoomCostlyCall.Key: String] = [:]
+    fileprivate var resultBytes = 0
     fileprivate var bytes = 0
     fileprivate var lastUse: UInt64 = 0
     fileprivate var evicted = false
@@ -94,6 +97,18 @@ final class LoomPreparedDocument {
 
     func speculativeKernels() -> [CachedKernel?] {
         LoomDocumentCache.registry.withLock { _ in speculative }
+    }
+
+    func knownCostlyCalls() -> [Int: LoomCostlyCall] {
+        LoomDocumentCache.registry.withLock { _ in costlyCalls }
+    }
+
+    func result(of key: LoomCostlyCall.Key) -> String? {
+        LoomDocumentCache.registry.result(self, key)
+    }
+
+    func keep(_ result: String, of key: LoomCostlyCall.Key, _ found: LoomCostlyCall?, at index: Int) {
+        LoomDocumentCache.registry.keep(self, result, key, found, index)
     }
 
     func noteAdopted() {
@@ -233,6 +248,8 @@ public enum LoomDocumentCache {
                 entry.prepared.bytes = 0
                 entry.prepared.speculative = []
                 entry.prepared.plain = [:]
+                entry.prepared.costlyCalls = [:]
+                entry.prepared.results = [:]
             }
 
             mutating func removeAll() {
@@ -312,6 +329,35 @@ public enum LoomDocumentCache {
                 state.touch(prepared)
             }
             return found
+        }
+
+        func result(_ prepared: LoomPreparedDocument, _ key: LoomCostlyCall.Key) -> String? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let result = prepared.results[key] else { return nil }
+            state.touch(prepared)
+            return result
+        }
+
+        func keep(_ prepared: LoomPreparedDocument, _ result: String, _ key: LoomCostlyCall.Key, _ found: LoomCostlyCall?, _ index: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !prepared.evicted else { return }
+            if let found { prepared.costlyCalls[index] = found }
+            let size = result.utf8.count + 256
+            guard size <= LoomCostlyCall.byteLimit / 8 else { return }
+            if prepared.resultBytes + size > LoomCostlyCall.byteLimit {
+                prepared.results.removeAll()
+                prepared.bytes -= prepared.resultBytes
+                state.bytes -= prepared.resultBytes
+                prepared.resultBytes = 0
+            }
+            guard prepared.results.updateValue(result, forKey: key) == nil else { return }
+            prepared.resultBytes += size
+            prepared.bytes += size
+            state.bytes += size
+            state.touch(prepared)
+            state.trim(keeping: prepared.key)
         }
 
         func publish(_ prepared: LoomPreparedDocument, _ index: Int, speculate: Bool, _ kernel: LoomPreparedDocument.CachedKernel) {
